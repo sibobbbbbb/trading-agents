@@ -1,0 +1,63 @@
+from __future__ import annotations
+from dataclasses import dataclass, field
+from engines.types import TASignal, SentimentSignal
+from ingestion.types import OHLCV, NewsItem
+
+
+@dataclass
+class TradeSignal:
+    action: str  # "LONG" | "SHORT" | "HOLD"
+    entry: float = 0.0
+    stop_loss: float = 0.0
+    take_profit: float = 0.0
+    confidence: float = 0.0
+    reasoning: str = ""
+
+
+class RiskDecisionStatus:
+    APPROVE = "APPROVE"
+    REJECT = "REJECT"
+    HALT = "HALT"
+
+
+@dataclass
+class RiskDecision:
+    status: str
+    reason: str
+    position_size: float = 0.0
+
+    @classmethod
+    def approve(cls, position_size: float) -> RiskDecision:
+        return cls(status=RiskDecisionStatus.APPROVE, reason="", position_size=position_size)
+
+    @classmethod
+    def reject(cls, reason: str) -> RiskDecision:
+        return cls(status=RiskDecisionStatus.REJECT, reason=reason)
+
+    @classmethod
+    def halt(cls, reason: str) -> RiskDecision:
+        return cls(status=RiskDecisionStatus.HALT, reason=reason)
+
+
+@dataclass
+class AccountState:
+    total_equity_usdt: float
+    available_balance_usdt: float
+    daily_pnl_pct: float
+    open_positions: int
+    exchange_min_notional: float
+
+
+@dataclass
+class AgentState:
+    symbol: str
+    candles_1m: list[OHLCV] = field(default_factory=list)
+    candles_1h: list[OHLCV] = field(default_factory=list)
+    news: list[NewsItem] = field(default_factory=list)
+    ta_signal: TASignal | None = None
+    sentiment_signal: SentimentSignal | None = None
+    trade_signal: TradeSignal | None = None
+    risk_decision: RiskDecision | None = None
+    account: AccountState | None = None
+    macro_flag: str = "NORMAL"   # "NORMAL" | "HIGH_RISK"
+    run_mode: str = "live"        # "live" | "backtest"
