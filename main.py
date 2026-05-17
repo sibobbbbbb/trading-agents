@@ -1,0 +1,104 @@
+import asyncio
+
+from agents.graph import build_graph
+from agents.state import AgentState, RiskDecisionStatus
+from api.telegram import (notify_restart, notify_trade_opened,
+                           notify_trade_closed, notify_halt, notify_risk_reject)
+from config import settings
+from execution.order_executor import execute_order, fetch_account_state
+from execution.sl_tp_manager import attach_oco, monitor_position
+from ingestion.live_source import LiveDataSource
+from ingestion.news_poller import poll_news
+from ingestion.ws_client import run_ws_client
+from monitoring.metrics import (signals_total, risk_rejections_total,
+                                 open_position, equity_usdt, graph_latency_seconds)
+from store.postgres import create_tables
+from store.redis_client import get_redis
+
+TICK_INTERVAL = 60  # seconds; graph fires once per 1h candle close, poll every 60s
+
+
+async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:
+    graph = build_graph()
+    redis = await get_redis()
+
+    while True:
+        await asyncio.sleep(TICK_INTERVAL)
+
+        candles_1h = await source.get_candles(settings.trading_symbol, "1h", 250)
+        if len(candles_1h) < 210:
+            continue
+
+        news: list = []
+        while not news_queue.empty():
+            news.append(await news_queue.get())
+
+        macro_flag = await redis.get("agent:macro_flag") or "NORMAL"
+        account = await fetch_account_state()
+        pos_raw = await redis.get(f"position:{settings.trading_symbol}")
+        if pos_raw:
+            account.open_positions = 1
+
+        state = AgentState(
+            symbol=settings.trading_symbol,
+            candles_1h=candles_1h,
+            news=news,
+            account=account,
+            macro_flag=macro_flag,
+            run_mode="live",
+        )
+
+        with graph_latency_seconds.time():
+            result = await graph.ainvoke(state)
+
+        # LangGraph 0.2.x may return dict or dataclass — normalize
+        trade_signal = result.get("trade_signal") if isinstance(result, dict) else result.trade_signal
+        risk_decision = result.get("risk_decision") if isinstance(result, dict) else result.risk_decision
+
+        if trade_signal:
+            signals_total.labels(action=trade_signal.action).inc()
+
+        if risk_decision:
+            if risk_decision.status == RiskDecisionStatus.APPROVE:
+                sig = trade_signal
+                filled = await execute_order(sig, risk_decision.position_size)
+                if filled:
+                    await attach_oco(sig, filled["filled"], filled["average"])
+                    open_position.set(1)
+                    await notify_trade_opened(
+                        settings.trading_symbol, sig.action,
+                        sig.entry, sig.stop_loss, sig.take_profit,
+                        risk_decision.position_size,
+                    )
+            elif risk_decision.status == RiskDecisionStatus.HALT:
+                await notify_halt(risk_decision.reason)
+            else:
+                risk_rejections_total.labels(reason=risk_decision.reason[:30]).inc()
+                await notify_risk_reject(risk_decision.reason)
+
+        equity_usdt.set(account.total_equity_usdt)
+
+
+async def on_position_close(pos: dict, exit_price: float) -> None:
+    entry, size = pos["entry"], pos["size"]
+    pnl = (exit_price - entry) * size if pos["action"] == "LONG" else (entry - exit_price) * size
+    pnl_pct = pnl / (entry * size)
+    open_position.set(0)
+    await notify_trade_closed(settings.trading_symbol, exit_price, pnl, pnl_pct)
+
+
+async def main() -> None:
+    await create_tables()
+    await notify_restart()
+    news_queue: asyncio.Queue = asyncio.Queue()
+    source = LiveDataSource()
+    await asyncio.gather(
+        run_ws_client(settings.trading_symbol, testnet=settings.exchange_testnet),
+        poll_news(settings.trading_symbol, news_queue),
+        run_agent_loop(source, news_queue),
+        monitor_position(on_position_close),
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
