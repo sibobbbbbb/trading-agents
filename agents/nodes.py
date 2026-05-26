@@ -1,4 +1,5 @@
 import dataclasses
+import logging
 from datetime import datetime, timezone
 
 from agents.state import AgentState, TradeSignal, RiskDecision, RiskDecisionStatus
@@ -9,17 +10,21 @@ from risk.risk_gate import validate
 from store.postgres import get_pool
 from config import settings
 
+logger = logging.getLogger(__name__)
 
-async def ta_node(state: AgentState) -> AgentState:
+
+async def ta_node(state: AgentState) -> dict:
     if len(state.candles_1h) >= 210:
-        state.ta_signal = compute_ta_signal(state.candles_1h)
-    return state
+        return {"ta_signal": compute_ta_signal(state.candles_1h)}
+    return {}
 
 
-async def sentiment_node(state: AgentState) -> AgentState:
-    state.sentiment_signal = await compute_sentiment_signal(state.news, state.macro_flag)
-    state.macro_flag = update_macro_flag(state.macro_flag, state.sentiment_signal.score)
-    return state
+async def sentiment_node(state: AgentState) -> dict:
+    sentiment = await compute_sentiment_signal(state.news, state.macro_flag)
+    return {
+        "sentiment_signal": sentiment,
+        "macro_flag": update_macro_flag(state.macro_flag, sentiment.score),
+    }
 
 
 async def reasoning_node(state: AgentState) -> AgentState:
@@ -36,25 +41,56 @@ async def reasoning_node(state: AgentState) -> AgentState:
         confidence: float
         reasoning: str
 
+    candles = state.candles_1h
+    last = candles[-1]
+    recent_24 = candles[-24:]
+    range_24h = max(c.high for c in recent_24) - min(c.low for c in recent_24)
+    sma_5 = sum(c.close for c in candles[-5:]) / 5
+    sma_20 = sum(c.close for c in candles[-20:]) / 20
+    trend = "uptrend" if sma_5 > sma_20 else "downtrend"
+    pct_from_sma20 = (last.close - sma_20) / sma_20 * 100
+    daily_dd = state.account.daily_pnl_pct * 100 if state.account else 0.0
+
     prompt = (
-        f"You are a crypto trading reasoning engine. Produce a trade decision.\n"
-        f"TA bias: {state.ta_signal.bias.value}\n"
-        f"TA entry={state.ta_signal.entry:.2f}, SL={state.ta_signal.stop_loss:.2f}, TP={state.ta_signal.take_profit:.2f}\n"
+        f"You are a disciplined crypto trader. Only enter trades with high-confidence setups.\n\n"
+        f"=== MARKET CONTEXT ===\n"
+        f"Current price: {last.close:.2f}\n"
+        f"24h range: {range_24h:.2f} ({range_24h/last.close*100:.2f}% volatility)\n"
+        f"Trend: {trend} (SMA5={sma_5:.2f}, SMA20={sma_20:.2f}, price {pct_from_sma20:+.2f}% vs SMA20)\n\n"
+        f"=== TA SIGNAL ===\n"
+        f"Bias: {state.ta_signal.bias.value}\n"
+        f"Entry={state.ta_signal.entry:.2f}, SL={state.ta_signal.stop_loss:.2f}, TP={state.ta_signal.take_profit:.2f}\n\n"
+        f"=== SENTIMENT & RISK ===\n"
         f"Sentiment score: {state.sentiment_signal.score:.2f} ({state.sentiment_signal.item_count} items)\n"
         f"Macro flag: {state.macro_flag}\n"
-        f"action must be LONG, SHORT, or HOLD. confidence is 0.0-1.0.\n"
-        f"If HOLD, set entry/stop_loss/take_profit to 0."
+        f"Daily PnL: {daily_dd:+.2f}%\n\n"
+        f"=== DECISION RULES ===\n"
+        f"1. action: LONG, SHORT, or HOLD\n"
+        f"2. confidence: 0.0-1.0. Use HIGH (>0.75) only when TA bias aligns with trend AND sentiment doesn't contradict.\n"
+        f"3. If macro_flag is HIGH_RISK, prefer HOLD.\n"
+        f"4. If daily PnL is below -3%, prefer HOLD to preserve capital.\n"
+        f"5. TA bias against trend = LOW confidence (<0.6) unless reversal pattern is strong.\n"
+        f"6. If HOLD, set entry/stop_loss/take_profit to 0.\n"
+        f"7. Use TA's entry/SL/TP values when LONG/SHORT.\n"
     )
 
-    result = await complete(prompt, _Output)
-    state.trade_signal = TradeSignal(
-        action=result.action,
-        entry=result.entry,
-        stop_loss=result.stop_loss,
-        take_profit=result.take_profit,
-        confidence=result.confidence,
-        reasoning=result.reasoning,
-    )
+    try:
+        result = await complete(
+            prompt, _Output,
+            model=settings.reasoning_llm_model or None,
+        )
+        state.trade_signal = TradeSignal(
+            action=result.action,
+            entry=result.entry,
+            stop_loss=result.stop_loss,
+            take_profit=result.take_profit,
+            confidence=result.confidence,
+            reasoning=result.reasoning,
+        )
+    except Exception as e:
+        logger.warning("reasoning_node LLM call failed: %s — defaulting to HOLD", e)
+        state.trade_signal = TradeSignal(action="HOLD", reasoning=f"LLM error: {type(e).__name__}")
+        return state
 
     if state.trade_signal.confidence < settings.min_signal_confidence:
         state.trade_signal.action = "HOLD"

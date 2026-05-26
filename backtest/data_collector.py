@@ -5,13 +5,14 @@ from datetime import datetime, timezone
 
 import ccxt.async_support as ccxt
 
+from config import settings
 from store.postgres import create_tables, get_pool
 
 
-async def collect(symbol: str, timeframe: str, start: str, end: str) -> None:
+async def collect(symbol: str, timeframe: str, start: str, end: str, exchange_id: str | None = None) -> None:
     await create_tables()
     pool = await get_pool()
-    exchange = ccxt.binance()
+    exchange = getattr(ccxt, exchange_id or settings.exchange)()
     since = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
     end_ts = int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)
 
@@ -40,5 +41,6 @@ if __name__ == "__main__":
     p.add_argument("--timeframe", default="1h")
     p.add_argument("--start", required=True)
     p.add_argument("--end", required=True)
+    p.add_argument("--exchange", default=None, help="Exchange ID (default: from .env EXCHANGE setting)")
     args = p.parse_args()
-    asyncio.run(collect(args.symbol, args.timeframe, args.start, args.end))
+    asyncio.run(collect(args.symbol, args.timeframe, args.start, args.end, args.exchange))

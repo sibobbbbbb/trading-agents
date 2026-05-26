@@ -11,22 +11,29 @@ class BacktestDataSource:
         self._candles: list[OHLCV] = []
         self._cursor = 0
 
-    async def load(self, timeframe: str) -> None:
+    async def load(self, timeframe: str, warmup: int = 210) -> None:
         pool = await get_pool()
         async with pool.acquire() as conn:
-            rows = await conn.fetch(
+            warmup_rows = await conn.fetch(
+                """SELECT open_time, open, high, low, close, volume FROM ohlcv
+                   WHERE symbol=$1 AND timeframe=$2 AND open_time < $3
+                   ORDER BY open_time DESC LIMIT $4""",
+                self.symbol, timeframe, self.start, warmup,
+            )
+            live_rows = await conn.fetch(
                 """SELECT open_time, open, high, low, close, volume FROM ohlcv
                    WHERE symbol=$1 AND timeframe=$2 AND open_time >= $3 AND open_time <= $4
                    ORDER BY open_time""",
                 self.symbol, timeframe, self.start, self.end,
             )
+        all_rows = list(reversed(warmup_rows)) + list(live_rows)
         self._candles = [
             OHLCV(symbol=self.symbol, timeframe=timeframe,
                   open_time=r["open_time"],
                   open=float(r["open"]), high=float(r["high"]),
                   low=float(r["low"]), close=float(r["close"]),
                   volume=float(r["volume"]))
-            for r in rows
+            for r in all_rows
         ]
 
     def has_next(self) -> bool:

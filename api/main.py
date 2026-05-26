@@ -1,3 +1,6 @@
+import asyncio
+import logging
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Depends
@@ -8,6 +11,9 @@ from config import settings
 from store.redis_client import get_redis, close_redis
 from store.postgres import get_pool, close_pool, create_tables
 from monitoring.metrics import metrics_app
+
+logger = logging.getLogger(__name__)
+_background_tasks: set[asyncio.Task] = set()
 
 security = HTTPBearer(auto_error=False)
 KILL_SWITCH_KEY = "agent:kill_switch"
@@ -82,10 +88,34 @@ class BacktestParams(BaseModel):
 
 @app.post("/backtest/run", dependencies=[Depends(require_auth)])
 async def run_backtest(params: BacktestParams):
-    import asyncio
     from backtest.runner import run as backtest_run
-    asyncio.create_task(backtest_run(params.symbol, params.start, params.end, params.timeframe))
-    return {"status": "started"}
+    run_id = str(uuid.uuid4())
+
+    async def _run():
+        try:
+            logger.info("Backtest %s starting: %s %s→%s", run_id, params.symbol, params.start, params.end)
+            await backtest_run(params.symbol, params.start, params.end, params.timeframe, run_id)
+            logger.info("Backtest %s complete", run_id)
+        except Exception:
+            logger.exception("Backtest %s failed", run_id)
+
+    task = asyncio.create_task(_run())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"status": "started", "run_id": run_id}
+
+
+@app.get("/backtest/results", dependencies=[Depends(require_auth)])
+async def list_backtest_results():
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, symbol, timeframe, start_date, end_date, "
+            "total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, "
+            "total_fees_usdt, total_trades "
+            "FROM backtest_results ORDER BY end_date DESC LIMIT 20"
+        )
+    return [dict(r) for r in rows]
 
 
 @app.get("/backtest/{run_id}", dependencies=[Depends(require_auth)])

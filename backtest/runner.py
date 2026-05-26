@@ -9,8 +9,8 @@ from backtest.results import save_results, INITIAL_EQUITY
 FEE_RATE = 0.001
 
 
-async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
-    run_id = str(uuid.uuid4())
+async def run(symbol: str, start: str, end: str, timeframe: str = "1h", run_id: str | None = None) -> str:
+    run_id = run_id or str(uuid.uuid4())
     start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
     end_dt = datetime.fromisoformat(end).replace(tzinfo=timezone.utc)
 
@@ -22,11 +22,19 @@ async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
     equity_curve: list[dict] = []
     trade_log: list[dict] = []
     open_trade: dict | None = None
+    day_start_equity = INITIAL_EQUITY
+    current_day = None
 
     while source.has_next():
         candle = source.advance()
         if not candle:
             break
+
+        candle_day = candle.open_time.date()
+        if current_day is None or candle_day != current_day:
+            current_day = candle_day
+            day_start_equity = equity
+        daily_pnl_pct = (equity - day_start_equity) / day_start_equity if day_start_equity > 0 else 0.0
 
         if open_trade:
             exit_price = None
@@ -47,7 +55,7 @@ async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
                        else (open_trade["entry"] - exit_price) * open_trade["size"])
                 fee = exit_price * open_trade["size"] * FEE_RATE
                 equity += pnl - fee
-                trade_log.append({**open_trade, "exit": exit_price, "pnl": pnl - fee})
+                trade_log.append({**open_trade, "exit": exit_price, "pnl": pnl - fee, "fee": fee})
                 open_trade = None
 
         candles = await source.get_candles(symbol, timeframe, 250)
@@ -58,7 +66,7 @@ async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
         state = AgentState(
             symbol=symbol,
             candles_1h=candles,
-            account=AccountState(equity, equity, 0.0, 1 if open_trade else 0, 5.0),
+            account=AccountState(equity, equity, daily_pnl_pct, 1 if open_trade else 0, 5.0),
             run_mode="backtest",
         )
         result = await graph.ainvoke(state)
@@ -72,7 +80,8 @@ async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
                 open_trade is None):
             sig = trade_signal
             size = risk_decision.position_size
-            equity -= sig.entry * size * FEE_RATE
+            entry_fee = sig.entry * size * FEE_RATE
+            equity -= entry_fee
             open_trade = {
                 "action": sig.action,
                 "entry": sig.entry,
@@ -80,6 +89,7 @@ async def run(symbol: str, start: str, end: str, timeframe: str = "1h") -> str:
                 "take_profit": sig.take_profit,
                 "size": size,
                 "time": candle.open_time.isoformat(),
+                "entry_fee": entry_fee,
             }
 
     return await save_results(run_id, symbol, timeframe, start_dt, end_dt, equity_curve, trade_log)

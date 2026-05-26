@@ -1,4 +1,4 @@
-from langgraph.graph import StateGraph, END
+from langgraph.graph import StateGraph, END, START
 
 from agents.state import AgentState, RiskDecisionStatus
 from agents.nodes import (
@@ -22,11 +22,12 @@ def build_graph():
     g.add_node("log", log_node)
     g.add_node("state_store", state_store_node)
 
-    g.set_entry_point("ta")
+    g.add_edge(START, "ta")
+    g.add_edge(START, "sentiment")
     g.add_edge("ta", "reasoning")
     g.add_edge("sentiment", "reasoning")
     g.add_edge("reasoning", "risk_gate")
     g.add_conditional_edges("risk_gate", _route_risk, {"executor": "log", "log": "log"})
-    g.add_edge("log", END)
+    g.add_edge("log", "state_store")
     g.add_edge("state_store", END)
     return g.compile()

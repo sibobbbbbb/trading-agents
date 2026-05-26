@@ -12,7 +12,9 @@ class Settings(BaseSettings):
 
     llm_model: str = "claude-sonnet-4-20250514"
     llm_api_key: str = ""
-    min_signal_confidence: float = 0.6
+    sentiment_llm_model: str = ""  # falls back to llm_model if not set
+    reasoning_llm_model: str = ""  # falls back to llm_model if not set
+    min_signal_confidence: float = 0.75
 
     redis_url: str = "redis://localhost:6379"
     database_url: str = "postgresql://trader:trader@localhost:5432/trading"

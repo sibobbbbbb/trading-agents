@@ -5,8 +5,7 @@ dspy-ai==2.5.17
 litellm==1.45.0
 pandas==2.3.2
 pandas-ta==0.4.71b0
-python-binance==1.0.19
-ccxt==4.3.89
+ccxt[pro]==4.3.89
 redis[asyncio]==5.0.8
 asyncpg==0.29.0
 pydantic-settings==2.5.0

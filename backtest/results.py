@@ -1,8 +1,13 @@
 import json
+import math
 import statistics
 from datetime import datetime
 
 from store.postgres import get_pool
+
+
+def _safe(v: float) -> float:
+    return 0.0 if (math.isnan(v) or math.isinf(v)) else v
 
 INITIAL_EQUITY = 1000.0
 
@@ -38,6 +43,7 @@ async def save_results(
     total_return = (final_equity - INITIAL_EQUITY) / INITIAL_EQUITY
     wins = [t for t in trade_log if t.get("pnl", 0) > 0]
     win_rate = len(wins) / len(trade_log) if trade_log else 0.0
+    total_fees = sum(t.get("fee", 0) + t.get("entry_fee", 0) for t in trade_log)
 
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -48,8 +54,8 @@ async def save_results(
                 total_fees_usdt, total_trades, equity_curve, trade_log)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
             run_id, symbol, timeframe, start, end,
-            total_return, win_rate, _max_drawdown(equity_curve), _sharpe(equity_curve),
-            0.0, len(trade_log),
+            _safe(total_return), _safe(win_rate), _safe(_max_drawdown(equity_curve)), _safe(_sharpe(equity_curve)),
+            _safe(total_fees), len(trade_log),
             json.dumps(equity_curve), json.dumps(trade_log),
         )
     return run_id
