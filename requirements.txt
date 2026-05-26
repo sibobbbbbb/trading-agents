@@ -6,6 +6,7 @@ litellm==1.45.0
 pandas==2.3.2
 pandas-ta==0.4.71b0
 ccxt[pro]==4.3.89
+aiohttp==3.9.5
 redis[asyncio]==5.0.8
 asyncpg==0.29.0
 pydantic-settings==2.5.0
