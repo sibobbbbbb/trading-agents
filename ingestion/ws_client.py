@@ -65,12 +65,7 @@ async def run_ws_client(symbol: str, testnet: bool | None = None) -> None:
         testnet = settings.exchange_testnet
 
     exchange_class = getattr(ccxtpro, settings.exchange)
-    exchange: ccxtpro.Exchange = exchange_class({
-        "apiKey": settings.exchange_api_key,
-        "secret": settings.exchange_api_secret,
-    })
-    if testnet:
-        exchange.set_sandbox_mode(True)
+    exchange: ccxtpro.Exchange = exchange_class({})
 
     logger.info("WS client starting: exchange=%s symbol=%s testnet=%s", settings.exchange, symbol, testnet)
     try:

@@ -26,7 +26,6 @@ class Settings(BaseSettings):
     api_port: int = 8000
 
     news_poll_interval_seconds: int = 300
-    cryptopanic_api_key: str = "free"
 
 
 settings = Settings()

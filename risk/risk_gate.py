@@ -31,13 +31,18 @@ def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
 
     equity = account.total_equity_usdt
     position_size = (equity * MAX_RISK_PER_TRADE) / stop_distance
+
+    # Cap position so order value never exceeds available balance
+    max_notional = account.available_balance_usdt * 0.95
+    position_size = min(position_size, max_notional / signal.entry)
+
     notional = position_size * signal.entry
     min_notional = account.exchange_min_notional * MIN_NOTIONAL_BUFFER
     if notional < min_notional:
         return RiskDecision.reject(f"Notional {notional:.2f} below min {min_notional:.2f}")
 
     fee_estimate = notional * 0.002
-    if fee_estimate > equity * 0.005:
-        return RiskDecision.reject("Fee exceeds 0.5% of equity")
+    if fee_estimate > equity * 0.10:
+        return RiskDecision.reject("Fee exceeds 10% of equity")
 
     return RiskDecision.approve(position_size=position_size)

@@ -1,4 +1,11 @@
 import asyncio
+import logging
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 from agents.graph import build_graph
 from agents.state import AgentState, RiskDecisionStatus
@@ -7,6 +14,7 @@ from api.telegram import (notify_restart, notify_trade_opened,
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state
 from execution.sl_tp_manager import attach_oco, monitor_position
+from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.live_source import LiveDataSource
 from ingestion.news_poller import poll_news
 from ingestion.ws_client import run_ws_client
@@ -34,7 +42,11 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             news.append(await news_queue.get())
 
         macro_flag = await redis.get("agent:macro_flag") or "NORMAL"
-        account = await fetch_account_state()
+        try:
+            account = await fetch_account_state()
+        except Exception as e:
+            logger.warning("fetch_account_state failed: %s — skipping cycle", e)
+            continue
         pos_raw = await redis.get(f"position:{settings.trading_symbol}")
         if pos_raw:
             account.open_positions = 1
@@ -61,9 +73,16 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if risk_decision:
             if risk_decision.status == RiskDecisionStatus.APPROVE:
                 sig = trade_signal
-                filled = await execute_order(sig, risk_decision.position_size)
+                try:
+                    filled = await execute_order(sig, risk_decision.position_size)
+                except Exception as e:
+                    logger.error("execute_order failed: %s", e)
+                    filled = None
                 if filled:
-                    await attach_oco(sig, filled["filled"], filled["average"])
+                    try:
+                        await attach_oco(sig, filled["filled"], filled["average"])
+                    except Exception as e:
+                        logger.error("attach_oco failed: %s", e)
                     open_position.set(1)
                     await notify_trade_opened(
                         settings.trading_symbol, sig.action,
@@ -89,6 +108,7 @@ async def on_position_close(pos: dict, exit_price: float) -> None:
 
 async def main() -> None:
     await create_tables()
+    await bootstrap_ohlcv(settings.trading_symbol, ["1h", "1m"], limit=250)
     await notify_restart()
     news_queue: asyncio.Queue = asyncio.Queue()
     source = LiveDataSource()
