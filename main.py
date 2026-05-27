@@ -10,7 +10,8 @@ logger = logging.getLogger(__name__)
 from agents.graph import build_graph
 from agents.state import AgentState, RiskDecisionStatus
 from api.telegram import (notify_restart, notify_trade_opened,
-                           notify_trade_closed, notify_halt, notify_risk_reject)
+                           notify_trade_closed, notify_halt, notify_decision,
+                           notify_error)
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state
 from execution.sl_tp_manager import attach_oco, monitor_position
@@ -70,6 +71,13 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if trade_signal:
             signals_total.labels(action=trade_signal.action).inc()
 
+        if trade_signal and risk_decision:
+            await notify_decision(
+                trade_signal.action, trade_signal.confidence,
+                trade_signal.reasoning,
+                risk_decision.status.value, risk_decision.reason,
+            )
+
         if risk_decision:
             if risk_decision.status == RiskDecisionStatus.APPROVE:
                 sig = trade_signal
@@ -77,6 +85,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                     filled = await execute_order(sig, risk_decision.position_size)
                 except Exception as e:
                     logger.error("execute_order failed: %s", e)
+                    await notify_error("execute_order", str(e))
                     filled = None
                 if filled:
                     try:
@@ -93,7 +102,6 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                 await notify_halt(risk_decision.reason)
             else:
                 risk_rejections_total.labels(reason=risk_decision.reason[:30]).inc()
-                await notify_risk_reject(risk_decision.reason)
 
         equity_usdt.set(account.total_equity_usdt)
 
