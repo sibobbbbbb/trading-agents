@@ -75,7 +75,8 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             await notify_decision(
                 trade_signal.action, trade_signal.confidence,
                 trade_signal.reasoning,
-                risk_decision.status.value, risk_decision.reason,
+                getattr(risk_decision.status, 'value', str(risk_decision.status)),
+                risk_decision.reason,
             )
 
         if risk_decision:

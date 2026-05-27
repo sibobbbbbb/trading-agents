@@ -37,7 +37,10 @@ async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str) -> Sen
         return SentimentSignal(score=0.0, item_count=len(news))
 
     items = news[:MAX_NEWS_ITEMS]
-    scores = await asyncio.gather(*[_score_item(i) for i in items])
+    raw = await asyncio.gather(*[_score_item(i) for i in items], return_exceptions=True)
+    scores = [s for s in raw if isinstance(s, _LLMScore)]
+    if not scores:
+        return SentimentSignal(score=0.0, item_count=len(items))
     total_weight = sum(s.relevance for s in scores)
     if total_weight == 0:
         return SentimentSignal(score=0.0, item_count=len(items))
