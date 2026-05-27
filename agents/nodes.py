@@ -75,10 +75,7 @@ async def reasoning_node(state: AgentState) -> AgentState:
     )
 
     try:
-        result = await complete(
-            prompt, _Output,
-            model=settings.reasoning_llm_model or None,
-        )
+        result = await complete(prompt, _Output, role="reasoning")
         state.trade_signal = TradeSignal(
             action=result.action,
             entry=result.entry,

@@ -1,7 +1,6 @@
 import asyncio
 from dataclasses import dataclass
 
-from config import settings
 from engines.types import SentimentSignal
 from ingestion.types import NewsItem
 from llm.client import complete
@@ -24,10 +23,7 @@ async def _score_item(item: NewsItem) -> _LLMScore:
         f"score: float -1.0 (very bearish) to 1.0 (very bullish)\n"
         f"relevance: float 0.0 (irrelevant) to 1.0 (highly relevant to price)"
     )
-    return await complete(
-        prompt, _LLMScore,
-        model=settings.sentiment_llm_model or None,
-    )
+    return await complete(prompt, _LLMScore, role="sentiment")
 
 
 async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str) -> SentimentSignal:

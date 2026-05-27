@@ -1,7 +1,9 @@
+import asyncio
 import dataclasses
 import json
 import logging
 import re
+import typing
 from typing import TypeVar, Type
 
 import litellm
@@ -12,10 +14,10 @@ T = TypeVar("T")
 
 _MAX_TOKENS = 2048
 _MAX_ATTEMPTS = 3
+_REQUEST_TIMEOUT = 60  # detik — reasoning model bisa butuh 30–60s
 
 
 def _find_json_objects(text: str) -> list[str]:
-    """Find all balanced {...} JSON objects in text, handling nested braces and strings."""
     results = []
     i = 0
     while i < len(text):
@@ -40,7 +42,7 @@ def _find_json_objects(text: str) -> list[str]:
                 elif c == '}':
                     depth -= 1
                     if depth == 0:
-                        results.append(text[start:i+1])
+                        results.append(text[start:i + 1])
                         i += 1
                         break
             i += 1
@@ -48,7 +50,6 @@ def _find_json_objects(text: str) -> list[str]:
 
 
 def _close_truncated(text: str) -> str:
-    """Close unclosed strings and braces in truncated JSON."""
     in_string = False
     escape = False
     depth = 0
@@ -74,25 +75,21 @@ def _close_truncated(text: str) -> str:
 
 
 def _extract_json(text: str) -> dict:
-    # Strip chain-of-thought / reasoning blocks emitted by some models
     text = re.sub(r'<think>[\s\S]*?</think>', '', text, flags=re.IGNORECASE).strip()
     text = re.sub(r'<thinking>[\s\S]*?</thinking>', '', text, flags=re.IGNORECASE).strip()
 
-    # Markdown code blocks
     for block in reversed(re.findall(r'```(?:json)?\s*([\s\S]*?)```', text)):
         try:
             return json.loads(block.strip())
         except json.JSONDecodeError:
             pass
 
-    # Balanced JSON objects
     for candidate in reversed(_find_json_objects(text)):
         try:
             return json.loads(candidate)
         except json.JSONDecodeError:
             continue
 
-    # Attempt to repair truncated JSON (hit max_tokens mid-output)
     if '{' in text:
         repaired = _close_truncated(text[text.index('{'):])
         try:
@@ -104,22 +101,37 @@ def _extract_json(text: str) -> dict:
 
 
 def _schema_for(response_format: type) -> dict[str, str]:
+    # ✅ Fix: pakai get_type_hints untuk resolve type hints modern
+    hints = typing.get_type_hints(response_format)
+
     def _type_name(t) -> str:
         if hasattr(t, '__name__'):
             return t.__name__
         return str(t)
-    return {f.name: _type_name(f.type) for f in dataclasses.fields(response_format)}
+
+    return {
+        f.name: _type_name(hints.get(f.name, f.type))
+        for f in dataclasses.fields(response_format)
+    }
 
 
 async def complete(
     prompt: str,
     response_format: Type[T],
+    role: str = "reasoning",        # ✅ tambahan: "reasoning" | "sentiment"
     model: str | None = None,
     api_key: str | None = None,
 ) -> T:
     fields = dataclasses.fields(response_format)
     schema = _schema_for(response_format)
     keys = list(schema.keys())
+
+    # role-based model routing — falls back ke llm_model jika tidak di-set
+    effective_model = model or (
+        settings.reasoning_llm_model or settings.llm_model
+        if role == "reasoning"
+        else settings.sentiment_llm_model or settings.llm_model
+    )
 
     system_msg = (
         "You are a precise JSON-only assistant. "
@@ -133,7 +145,6 @@ async def complete(
         f"Rules: double quotes, strings ≤100 chars, no trailing commas, no comments."
     )
 
-    effective_model = model or settings.llm_model
     last_exc: Exception = ValueError(f"no attempts made for {effective_model}")
     text = ""
 
@@ -147,11 +158,11 @@ async def complete(
                 ],
                 api_key=api_key or settings.llm_api_key,
                 max_tokens=_MAX_TOKENS,
+                timeout=_REQUEST_TIMEOUT,   # ✅ Fix: timeout per request
             )
             msg = response.choices[0].message
             text = (msg.content or "").strip()
 
-            # Reasoning models (deepseek-r1, deepseek-prover, etc.) put output in reasoning_content
             if not text:
                 text = (getattr(msg, "reasoning_content", None) or "").strip()
 
@@ -162,6 +173,9 @@ async def complete(
                     response.choices[0].finish_reason,
                 )
                 last_exc = ValueError(f"empty content from {effective_model}")
+                # ✅ Fix: exponential backoff sebelum retry
+                if attempt < _MAX_ATTEMPTS:
+                    await asyncio.sleep(2 ** attempt)
                 continue
 
             logger.debug("[LLM] attempt %d/%d raw (%d chars): %.400s",
@@ -178,7 +192,9 @@ async def complete(
                 elif f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
                     kwargs[f.name] = f.default_factory()            # type: ignore[misc]
                 else:
-                    raise KeyError(f"required field '{f.name}' missing from LLM response")
+                    raise KeyError(
+                        f"required field '{f.name}' missing from LLM response"
+                    )
 
             return response_format(**kwargs)
 
@@ -186,8 +202,17 @@ async def complete(
             logger.warning("[LLM] attempt %d/%d parse error: %s | text=%.400s",
                            attempt, _MAX_ATTEMPTS, e, text)
             last_exc = e
+            if attempt < _MAX_ATTEMPTS:
+                await asyncio.sleep(2 ** attempt)   # ✅ backoff untuk parse error juga
+
         except Exception as e:
             logger.warning("[LLM] attempt %d/%d API error: %s", attempt, _MAX_ATTEMPTS, e)
             last_exc = e
+            if attempt < _MAX_ATTEMPTS:
+                await asyncio.sleep(2 ** attempt)
 
-    raise last_exc
+    # ✅ Fix: raise dengan context lengkap
+    raise RuntimeError(
+        f"LLM {effective_model} failed after {_MAX_ATTEMPTS} attempts "
+        f"for format={response_format.__name__}"
+    ) from last_exc
