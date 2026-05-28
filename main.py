@@ -70,6 +70,11 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
 
         if trade_signal:
             signals_total.labels(action=trade_signal.action).inc()
+            logger.info("cycle: action=%s confidence=%.0f%% risk=%s reason=%s",
+                        trade_signal.action,
+                        (trade_signal.confidence or 0) * 100,
+                        risk_decision.status if risk_decision else "N/A",
+                        risk_decision.reason[:50] if risk_decision else "N/A")
 
         if trade_signal and risk_decision:
             await notify_decision(
