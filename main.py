@@ -14,7 +14,7 @@ from api.telegram import (notify_restart, notify_trade_opened,
                            notify_error)
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state
-from execution.sl_tp_manager import attach_oco, monitor_position
+from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.live_source import LiveDataSource
 from ingestion.news_poller import poll_news
@@ -90,9 +90,9 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                     filled = None
                 if filled:
                     try:
-                        await attach_oco(sig, filled["filled"], filled["average"])
+                        await attach_sl_tp(sig, filled["filled"], filled["average"])
                     except Exception as e:
-                        logger.error("attach_oco failed: %s", e)
+                        logger.error("attach_sl_tp failed: %s", e)
                     open_position.set(1)
                     await notify_trade_opened(
                         settings.trading_symbol, sig.action,

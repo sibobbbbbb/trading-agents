@@ -27,5 +27,8 @@ class Settings(BaseSettings):
 
     news_poll_interval_seconds: int = 300
 
+    futures_leverage: int = 3
+    futures_margin_mode: str = "isolated"  # "isolated" | "cross"
+
 
 settings = Settings()

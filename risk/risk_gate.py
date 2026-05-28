@@ -1,4 +1,5 @@
 from agents.state import AccountState, TradeSignal, RiskDecision
+from config import settings
 
 MAX_RISK_PER_TRADE = 0.01
 MIN_RISK_REWARD = 2.0
@@ -32,8 +33,8 @@ def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
     equity = account.total_equity_usdt
     position_size = (equity * MAX_RISK_PER_TRADE) / stop_distance
 
-    # Cap position so order value never exceeds available balance
-    max_notional = account.available_balance_usdt * 0.95
+    # Cap position: di futures, notional bisa sampai balance × leverage
+    max_notional = account.available_balance_usdt * settings.futures_leverage * 0.95
     position_size = min(position_size, max_notional / signal.entry)
 
     notional = position_size * signal.entry

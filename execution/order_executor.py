@@ -1,4 +1,5 @@
 import asyncio
+
 import ccxt.pro as ccxtpro
 
 from agents.state import TradeSignal, AccountState
@@ -15,11 +16,23 @@ async def get_exchange() -> ccxtpro.Exchange:
     global _exchange
     if _exchange is None:
         exchange_class = getattr(ccxtpro, settings.exchange)
-        _exchange = exchange_class({"apiKey": settings.exchange_api_key,
-                                    "secret": settings.exchange_api_secret,
-                                    "enableRateLimit": True})
+        _exchange = exchange_class({
+            "apiKey": settings.exchange_api_key,
+            "secret": settings.exchange_api_secret,
+            "enableRateLimit": True,
+            "options": {"defaultType": "future"},
+        })
         if settings.exchange_testnet:
             _exchange.set_sandbox_mode(True)
+        await _exchange.load_markets()
+        try:
+            await _exchange.set_leverage(settings.futures_leverage, settings.trading_symbol)
+        except Exception:
+            pass  # beberapa exchange tidak support set_leverage via API
+        try:
+            await _exchange.set_margin_mode(settings.futures_margin_mode, settings.trading_symbol)
+        except Exception:
+            pass  # sudah di-set atau tidak diperlukan
     return _exchange
 
 
@@ -35,7 +48,10 @@ async def execute_order(signal: TradeSignal, position_size: float) -> dict | Non
     side = "buy" if signal.action == "LONG" else "sell"
     for attempt in range(MAX_RETRIES):
         try:
-            order = await exchange.create_market_order(settings.trading_symbol, side, position_size)
+            order = await exchange.create_market_order(
+                settings.trading_symbol, side, position_size,
+                params={"reduceOnly": False},
+            )
             for _ in range(10):
                 status = await exchange.fetch_order(order["id"], settings.trading_symbol)
                 if status["status"] == "closed":
@@ -52,10 +68,22 @@ async def fetch_account_state() -> AccountState:
     exchange = await get_exchange()
     balance = await exchange.fetch_balance()
     usdt = balance["USDT"]
+
+    # Cek posisi terbuka di futures
+    try:
+        positions = await exchange.fetch_positions([settings.trading_symbol])
+        open_pos = sum(
+            1 for p in positions
+            if p.get("symbol") == settings.trading_symbol
+            and abs(float(p.get("contracts", 0) or 0)) > 0
+        )
+    except Exception:
+        open_pos = 0
+
     return AccountState(
         total_equity_usdt=float(usdt.get("total", 0)),
         available_balance_usdt=float(usdt.get("free", 0)),
         daily_pnl_pct=0.0,
-        open_positions=0,
+        open_positions=open_pos,
         exchange_min_notional=5.0,
     )

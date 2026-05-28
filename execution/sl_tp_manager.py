@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 
 from agents.state import TradeSignal
@@ -8,11 +9,14 @@ from execution.order_executor import get_exchange
 from store.postgres import get_pool
 from store.redis_client import get_redis
 
+logger = logging.getLogger(__name__)
+
 POSITION_KEY_PREFIX = "position"
 POLL_INTERVAL = 30
 
 
-async def attach_oco(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
+async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
+    """Pasang Stop Loss dan Take Profit terpisah sebagai STOP_MARKET + TAKE_PROFIT_MARKET."""
     redis = await get_redis()
     pos_data = json.dumps({
         "symbol": settings.trading_symbol,
@@ -26,14 +30,28 @@ async def attach_oco(signal: TradeSignal, filled_size: float, entry_price: float
     await redis.set(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}", pos_data)
 
     exchange = await get_exchange()
-    side = "sell" if signal.action == "LONG" else "buy"
-    await exchange.create_order(
-        settings.trading_symbol, "oco", side, filled_size, signal.take_profit,
-        {"stopPrice": signal.stop_loss, "stopLimitPrice": signal.stop_loss * 0.999},
-    )
+    # Sisi close: kalau LONG → sell untuk tutup, kalau SHORT → buy untuk tutup
+    close_side = "sell" if signal.action == "LONG" else "buy"
+
+    try:
+        await exchange.create_order(
+            settings.trading_symbol, "STOP_MARKET", close_side, filled_size,
+            params={"stopPrice": signal.stop_loss, "reduceOnly": True},
+        )
+    except Exception as e:
+        logger.error("Gagal pasang Stop Loss: %s", e)
+
+    try:
+        await exchange.create_order(
+            settings.trading_symbol, "TAKE_PROFIT_MARKET", close_side, filled_size,
+            params={"stopPrice": signal.take_profit, "reduceOnly": True},
+        )
+    except Exception as e:
+        logger.error("Gagal pasang Take Profit: %s", e)
 
 
 async def monitor_position(on_close_callback) -> None:
+    """Poll posisi setiap 30 detik. Kalau posisi sudah tutup, cancel order sisa + callback."""
     redis = await get_redis()
     while True:
         raw = await redis.get(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
@@ -41,15 +59,25 @@ async def monitor_position(on_close_callback) -> None:
             pos = json.loads(raw)
             exchange = await get_exchange()
             try:
-                open_orders = await exchange.fetch_open_orders(settings.trading_symbol)
-                if not open_orders:
+                positions = await exchange.fetch_positions([settings.trading_symbol])
+                is_open = any(
+                    abs(float(p.get("contracts", 0) or 0)) > 0
+                    for p in positions
+                    if p.get("symbol") == settings.trading_symbol
+                )
+                if not is_open:
+                    # Posisi sudah tutup — cancel order SL/TP yang tersisa
+                    try:
+                        await exchange.cancel_all_orders(settings.trading_symbol)
+                    except Exception:
+                        pass
                     ticker = await exchange.fetch_ticker(settings.trading_symbol)
-                    exit_price = ticker["last"]
+                    exit_price = float(ticker["last"])
                     await _record_closed_trade(pos, exit_price)
                     await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
                     await on_close_callback(pos, exit_price)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("monitor_position error: %s", e)
         await asyncio.sleep(POLL_INTERVAL)
 
 
