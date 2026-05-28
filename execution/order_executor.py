@@ -64,6 +64,17 @@ async def execute_order(signal: TradeSignal, position_size: float) -> dict | Non
     return None
 
 
+def _get_min_notional(exchange: ccxtpro.Exchange) -> float:
+    try:
+        market = exchange.market(settings.trading_symbol)
+        for f in market.get("info", {}).get("filters", []):
+            if f.get("filterType") == "MIN_NOTIONAL":
+                return float(f.get("notional", 1.0))
+    except Exception:
+        pass
+    return 1.0
+
+
 async def fetch_account_state() -> AccountState:
     exchange = await get_exchange()
     balance = await exchange.fetch_balance()
@@ -85,5 +96,5 @@ async def fetch_account_state() -> AccountState:
         available_balance_usdt=float(usdt.get("free", 0)),
         daily_pnl_pct=0.0,
         open_positions=open_pos,
-        exchange_min_notional=5.0,
+        exchange_min_notional=_get_min_notional(exchange),
     )

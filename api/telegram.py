@@ -48,7 +48,7 @@ async def notify_trade_opened(symbol: str, action: str, entry: float,
         f"SL:     <code>{sl:.2f}</code> (-{sl_pct:.2f}%)\n"
         f"TP:     <code>{tp:.2f}</code> (+{tp_pct:.2f}%)\n"
         f"R:R:    <code>{rr:.1f}x</code>\n"
-        f"Size:   <code>{size:.6f} BTC</code> (≈${notional:.2f})"
+        f"Size:   <code>{size:.4f}</code> (≈${notional:.2f})"
     )
 
 
