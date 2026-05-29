@@ -68,13 +68,20 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         trade_signal = result.get("trade_signal") if isinstance(result, dict) else result.trade_signal
         risk_decision = result.get("risk_decision") if isinstance(result, dict) else result.risk_decision
 
+        ta_signal = result.get("ta_signal") if isinstance(result, dict) else getattr(result, "ta_signal", None)
+        sentiment_signal = result.get("sentiment_signal") if isinstance(result, dict) else getattr(result, "sentiment_signal", None)
+
         if trade_signal:
             signals_total.labels(action=trade_signal.action).inc()
-            logger.info("cycle: action=%s confidence=%.0f%% risk=%s reason=%s",
-                        trade_signal.action,
-                        (trade_signal.confidence or 0) * 100,
-                        risk_decision.status if risk_decision else "N/A",
-                        risk_decision.reason[:50] if risk_decision else "N/A")
+            logger.info(
+                "cycle: action=%s confidence=%.0f%% risk=%s reason=%s | ta_bias=%s sentiment=%.2f",
+                trade_signal.action,
+                (trade_signal.confidence or 0) * 100,
+                risk_decision.status if risk_decision else "N/A",
+                risk_decision.reason[:50] if risk_decision else "N/A",
+                ta_signal.bias.value if ta_signal else "N/A",
+                sentiment_signal.score if sentiment_signal else 0.0,
+            )
 
         if trade_signal and risk_decision:
             await notify_decision(
