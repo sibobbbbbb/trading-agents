@@ -1,7 +1,7 @@
 from agents.state import AccountState, TradeSignal, RiskDecision
 from config import settings
 
-MAX_RISK_PER_TRADE = 0.01
+MAX_RISK_PER_TRADE = 0.02
 MIN_RISK_REWARD = 2.0
 MAX_DAILY_DRAWDOWN = 0.05
 MIN_NOTIONAL_BUFFER = 1.05

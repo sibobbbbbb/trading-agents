@@ -17,8 +17,8 @@ def _signal(**kw) -> TradeSignal:
 def test_approve_valid_long():
     d = validate(_signal(), _account())
     assert d.status == RiskDecisionStatus.APPROVE
-    # position_size = (1000 * 0.01) / (50000 - 49000) = 0.01
-    assert d.position_size == pytest.approx(0.01)
+    # position_size = (1000 * 0.02) / (50000 - 49000) = 0.02
+    assert d.position_size == pytest.approx(0.02)
 
 
 def test_reject_insufficient_rr():

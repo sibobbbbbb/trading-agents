@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import html
+
 import httpx
 
 from config import settings
@@ -72,13 +74,13 @@ async def notify_decision(action: str, confidence: float, reasoning: str,
     await send(
         f"{emoji} <b>Agent Decision — {action}</b>\n"
         f"Confidence: <code>{confidence:.0%}</code>\n"
-        f"Risk: {status_emoji} {risk_reason[:80]}\n"
-        f"Reasoning: {reasoning[:120]}"
+        f"Risk: {status_emoji} {html.escape(risk_reason[:80])}\n"
+        f"Reasoning: {html.escape(reasoning[:120])}"
     )
 
 
 async def notify_halt(reason: str) -> None:
-    await send(f"🛑 <b>Agent HALTED</b>\n{reason}")
+    await send(f"🛑 <b>Agent HALTED</b>\n{html.escape(reason)}")
 
 
 async def notify_risk_reject(reason: str) -> None:
@@ -86,7 +88,7 @@ async def notify_risk_reject(reason: str) -> None:
 
 
 async def notify_error(context: str, error: str) -> None:
-    await send(f"⚠️ <b>Error — {context}</b>\n<code>{error[:200]}</code>")
+    await send(f"⚠️ <b>Error — {html.escape(context)}</b>\n<code>{html.escape(error[:200])}</code>")
 
 
 async def notify_backtest_complete(symbol: str, total_return: float,
