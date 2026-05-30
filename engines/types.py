@@ -19,6 +19,13 @@ class TASignal:
     ema9: float
     ema21: float
     ema200: float
+    rsi: float = 50.0
+    macd: float = 0.0
+    macd_signal: float = 0.0
+    macd_hist: float = 0.0
+    atr: float = 0.0
+    adx: float = 0.0
+    volume_ratio: float = 1.0
 
 
 @dataclass

@@ -60,4 +60,7 @@ class AgentState:
     risk_decision: RiskDecision | None = None
     account: AccountState | None = None
     macro_flag: str = "NORMAL"   # "NORMAL" | "HIGH_RISK"
+    funding_rate: float = 0.0    # current perp funding rate, e.g. 0.0001 = 0.01%/interval
+    open_interest: float = 0.0   # current open interest (contracts / base units)
+    oi_change_pct: float = 0.0   # % change in OI vs previous cycle
     run_mode: str = "live"        # "live" | "backtest"

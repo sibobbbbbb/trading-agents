@@ -20,11 +20,14 @@ async def test_empty_news_returns_neutral():
 
 
 @pytest.mark.asyncio
-async def test_high_risk_flag_overrides_to_neutral():
+async def test_high_risk_flag_does_not_suppress_sentiment():
+    # HIGH_RISK must NOT zero the score (regression guard for the old bug): a bearish
+    # macro should still produce a bearish signal so SHORTs remain possible.
     with patch("engines.sentiment_engine.complete", new_callable=AsyncMock) as mock:
-        mock.return_value = _LLMScore(score=0.9, relevance=1.0)
+        mock.return_value = _LLMScore(score=-0.8, relevance=1.0)
         sig = await compute_sentiment_signal(_news(3), "HIGH_RISK")
-    assert sig.score == 0.0
+    assert sig.score == pytest.approx(-0.8)
+    assert sig.item_count == 3
 
 
 @pytest.mark.asyncio

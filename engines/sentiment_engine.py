@@ -5,8 +5,9 @@ from engines.types import SentimentSignal
 from ingestion.types import NewsItem
 from llm.client import complete
 
-HIGH_RISK_THRESHOLD = -0.7
+HIGH_RISK_THRESHOLD = -0.85   # only an extreme bearish read flips macro to HIGH_RISK
 NORMAL_THRESHOLD = -0.3
+MIN_RELEVANCE = 0.3           # ignore items the model itself rates as noise
 MAX_NEWS_ITEMS = 20
 
 
@@ -18,30 +19,55 @@ class _LLMScore:
 
 async def _score_item(item: NewsItem) -> _LLMScore:
     prompt = (
-        f"Score this crypto news headline.\n"
-        f"Headline: {item.title}\n"
-        f"score: float -1.0 (very bearish) to 1.0 (very bullish)\n"
-        f"relevance: float 0.0 (irrelevant) to 1.0 (highly relevant to price)"
+        "You are a sentiment analyst for HYPE, the native token of Hyperliquid (an on-chain "
+        "perpetual-futures DEX). Score ONE headline for its short-term (next 1-24h) impact on "
+        "HYPE's perpetual price. Be decisive: 0.0 is reserved only for headlines with a "
+        "genuinely zero directional read.\n\n"
+        f"HEADLINE: {item.title}\n\n"
+        "score (-1.0 .. 1.0):\n"
+        "  +0.7..+1.0  Major bullish — HYPE/Hyperliquid listing, buyback/burn, record volume or "
+        "TVL, major integration, bullish tokenomics change.\n"
+        "  +0.3..+0.6  Mild bullish — partnership, feature launch, growth metric, perp/DEX-sector "
+        "tailwind, BTC/ETH strength.\n"
+        "  -0.2..+0.2  Neutral/ambiguous — vague commentary, stale news, price recap, no catalyst.\n"
+        "  -0.3..-0.6  Mild bearish — outflows, competitor gains, sector risk-off, regulatory noise.\n"
+        "  -0.7..-1.0  Major bearish — Hyperliquid exploit/outage, HYPE unlock dump, delisting, "
+        "broad crypto crash, hostile regulation.\n\n"
+        "relevance (0.0 .. 1.0):\n"
+        "  0.8..1.0  Directly about HYPE / Hyperliquid.\n"
+        "  0.5..0.7  Perp-DEX sector or broad BTC/ETH macro — HYPE is high-beta and follows the "
+        "market, so rate macro >= 0.5, never 0.\n"
+        "  0.0..0.3  Unrelated altcoin / NFT / equities news."
     )
     return await complete(prompt, _LLMScore, role="sentiment")
+
+
+def _conviction_weight(s: _LLMScore) -> float:
+    # Relevance AND magnitude both count, so one decisive headline is not averaged
+    # away by several lukewarm ones.
+    return s.relevance * (0.5 + abs(s.score))
 
 
 async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str) -> SentimentSignal:
     if not news:
         return SentimentSignal(score=0.0, item_count=0)
-    if macro_flag == "HIGH_RISK":
-        return SentimentSignal(score=0.0, item_count=len(news))
 
     items = news[:MAX_NEWS_ITEMS]
     raw = await asyncio.gather(*[_score_item(i) for i in items], return_exceptions=True)
-    scores = [s for s in raw if isinstance(s, _LLMScore)]
+    scores = [s for s in raw if isinstance(s, _LLMScore) and s.relevance >= MIN_RELEVANCE]
     if not scores:
         return SentimentSignal(score=0.0, item_count=len(items))
-    total_weight = sum(s.relevance for s in scores)
-    if total_weight == 0:
+
+    total_w = sum(_conviction_weight(s) for s in scores)
+    if total_w == 0:
         return SentimentSignal(score=0.0, item_count=len(items))
-    weighted = sum(s.score * s.relevance for s in scores) / total_weight
-    return SentimentSignal(score=weighted, item_count=len(items))
+    weighted = sum(s.score * _conviction_weight(s) for s in scores) / total_w
+
+    # Let the single sharpest catalyst pull the aggregate — momentum markets move on
+    # the strongest news, not the mean.
+    strongest = max(scores, key=lambda s: abs(s.score) * s.relevance)
+    blended = 0.7 * weighted + 0.3 * strongest.score
+    return SentimentSignal(score=max(-1.0, min(1.0, blended)), item_count=len(items))
 
 
 def update_macro_flag(current_flag: str, sentiment_score: float) -> str:

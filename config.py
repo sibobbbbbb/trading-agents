@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     sentiment_llm_model: str = ""  # falls back to llm_model if not set
     reasoning_llm_model: str = ""  # falls back to llm_model if not set
-    min_signal_confidence: float = 0.75
+    min_signal_confidence: float = 0.60
 
     redis_url: str = "redis://localhost:6379"
     database_url: str = "postgresql://trader:trader@localhost:5432/trading"

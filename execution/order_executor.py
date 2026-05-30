@@ -98,3 +98,26 @@ async def fetch_account_state() -> AccountState:
         open_positions=open_pos,
         exchange_min_notional=_get_min_notional(exchange),
     )
+
+
+async def fetch_market_context() -> dict:
+    """Current funding rate and open interest for the trading symbol.
+    Any failure degrades to 0.0 so a data gap never blocks a cycle."""
+    exchange = await get_exchange()
+    ctx = {"funding_rate": 0.0, "open_interest": 0.0}
+    try:
+        fr = await exchange.fetch_funding_rate(settings.trading_symbol)
+        ctx["funding_rate"] = float(fr.get("fundingRate") or 0.0)
+    except Exception:
+        pass
+    try:
+        oi = await exchange.fetch_open_interest(settings.trading_symbol)
+        ctx["open_interest"] = float(
+            oi.get("openInterestAmount")
+            or oi.get("openInterestValue")
+            or (oi.get("info") or {}).get("openInterest")
+            or 0.0
+        )
+    except Exception:
+        pass
+    return ctx

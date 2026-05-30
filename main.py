@@ -13,7 +13,7 @@ from api.telegram import (notify_restart, notify_trade_opened,
                            notify_trade_closed, notify_halt, notify_decision,
                            notify_error)
 from config import settings
-from execution.order_executor import execute_order, fetch_account_state
+from execution.order_executor import execute_order, fetch_account_state, fetch_market_context
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.live_source import LiveDataSource
@@ -52,12 +52,32 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if pos_raw:
             account.open_positions = 1
 
+        try:
+            mkt = await fetch_market_context()
+        except Exception as e:
+            logger.warning("fetch_market_context failed: %s — using zeros", e)
+            mkt = {"funding_rate": 0.0, "open_interest": 0.0}
+        oi_change_pct = 0.0
+        prev_oi_raw = await redis.get("market:prev_oi")
+        if prev_oi_raw:
+            try:
+                prev_oi = float(prev_oi_raw)
+                if prev_oi > 0:
+                    oi_change_pct = (mkt["open_interest"] - prev_oi) / prev_oi * 100
+            except (TypeError, ValueError):
+                pass
+        if mkt["open_interest"] > 0:
+            await redis.set("market:prev_oi", mkt["open_interest"])
+
         state = AgentState(
             symbol=settings.trading_symbol,
             candles_1h=candles_1h,
             news=news,
             account=account,
             macro_flag=macro_flag,
+            funding_rate=mkt["funding_rate"],
+            open_interest=mkt["open_interest"],
+            oi_change_pct=oi_change_pct,
             run_mode="live",
         )
 
