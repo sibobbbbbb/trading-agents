@@ -58,11 +58,11 @@ START → [ta_node, sentiment_node]  (parallel)
 `risk/risk_gate.py` must run before every order. Hard-coded constants — not LLM-controlled:
 
 ```python
-MAX_RISK_PER_TRADE   = 0.01   # 1% of account equity per trade
+MAX_RISK_PER_TRADE   = 0.02   # 2% of equity/trade (raised from 1% for micro-account to clear exchange min-notional)
 MAX_LEVERAGE         = 3
 MIN_RISK_REWARD      = 2.0    # TP must be >= 2x SL distance
 MAX_DAILY_DRAWDOWN   = 0.05   # Circuit-breaker: halt if -5% today
-MIN_NOTIONAL_BUFFER  = 1.20   # Order must be 20% above exchange minimum
+MIN_NOTIONAL_BUFFER  = 1.05   # Order must be 5% above exchange minimum
 MAX_OPEN_POSITIONS   = 1      # One trade at a time on micro account
 REQUIRED_STOP_LOSS   = True   # Hard-block any order without SL
 ```
