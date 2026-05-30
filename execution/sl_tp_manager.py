@@ -12,11 +12,17 @@ from store.redis_client import get_redis
 logger = logging.getLogger(__name__)
 
 POSITION_KEY_PREFIX = "position"
-POLL_INTERVAL = 30
+POLL_INTERVAL = 20  # detik — software SL/TP cek harga setiap interval ini
 
 
 async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
-    """Pasang Stop Loss dan Take Profit terpisah sebagai STOP_MARKET + TAKE_PROFIT_MARKET."""
+    """Simpan posisi ke Redis, lalu coba pasang SL/TP native (best-effort).
+
+    Banyak akun/region Binance menolak STOP_MARKET/TAKE_PROFIT_MARKET lewat endpoint
+    futures biasa (error -4120 "use the Algo Order API"). Kalau native gagal, proteksi
+    ditangani software stop di monitor_position() yang menutup posisi via MARKET order
+    (yang tetap diterima Binance) saat harga menembus level.
+    """
     redis = await get_redis()
     pos_data = json.dumps({
         "symbol": settings.trading_symbol,
@@ -30,16 +36,17 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
     await redis.set(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}", pos_data)
 
     exchange = await get_exchange()
-    # Sisi close: kalau LONG → sell untuk tutup, kalau SHORT → buy untuk tutup
-    close_side = "sell" if signal.action == "LONG" else "buy"
+    close_side = "sell" if signal.action == "LONG" else "buy"  # sisi untuk menutup posisi
 
+    native_ok = True
     try:
         await exchange.create_order(
             settings.trading_symbol, "STOP_MARKET", close_side, filled_size,
             params={"stopPrice": signal.stop_loss, "reduceOnly": True},
         )
     except Exception as e:
-        logger.error("Gagal pasang Stop Loss: %s", e)
+        native_ok = False
+        logger.warning("Native Stop Loss ditolak (%s) — fallback ke software stop", e)
 
     try:
         await exchange.create_order(
@@ -47,35 +54,87 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
             params={"stopPrice": signal.take_profit, "reduceOnly": True},
         )
     except Exception as e:
-        logger.error("Gagal pasang Take Profit: %s", e)
+        native_ok = False
+        logger.warning("Native Take Profit ditolak (%s) — fallback ke software stop", e)
+
+    if not native_ok:
+        logger.warning(
+            "Posisi %s dilindungi SOFTWARE stop (poll %ss): SL=%.6f TP=%.6f",
+            signal.action, POLL_INTERVAL, signal.stop_loss, signal.take_profit,
+        )
+
+
+def _breached(action: str, price: float, stop_loss: float, take_profit: float) -> str | None:
+    """Return 'STOP_LOSS' / 'TAKE_PROFIT' kalau harga menembus level, selain itu None."""
+    if action == "LONG":
+        if price <= stop_loss:
+            return "STOP_LOSS"
+        if price >= take_profit:
+            return "TAKE_PROFIT"
+    else:  # SHORT
+        if price >= stop_loss:
+            return "STOP_LOSS"
+        if price <= take_profit:
+            return "TAKE_PROFIT"
+    return None
+
+
+async def _market_close(exchange, action: str, size: float) -> None:
+    """Tutup posisi via MARKET reduceOnly (tipe order ini diterima Binance, beda dgn trigger order)."""
+    close_side = "sell" if action == "LONG" else "buy"
+    await exchange.create_market_order(
+        settings.trading_symbol, close_side, size, params={"reduceOnly": True},
+    )
+
+
+async def _finalize_close(exchange, redis, pos: dict, exit_price: float, on_close_callback) -> None:
+    try:
+        await exchange.cancel_all_orders(settings.trading_symbol)
+    except Exception:
+        pass
+    await _record_closed_trade(pos, exit_price)
+    await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
+    await on_close_callback(pos, exit_price)
 
 
 async def monitor_position(on_close_callback) -> None:
-    """Poll posisi setiap 30 detik. Kalau posisi sudah tutup, cancel order sisa + callback."""
+    """Poll posisi tiap POLL_INTERVAL detik. Dua peran:
+    1) SOFTWARE SL/TP — tutup posisi via market order saat harga menembus SL/TP
+       (karena native STOP_MARKET sering ditolak Binance, error -4120).
+    2) Deteksi posisi yang ditutup di luar sistem (manual / likuidasi) lalu bookkeeping.
+    """
     redis = await get_redis()
     while True:
         raw = await redis.get(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
         if raw:
             pos = json.loads(raw)
-            exchange = await get_exchange()
             try:
+                exchange = await get_exchange()
                 positions = await exchange.fetch_positions([settings.trading_symbol])
                 is_open = any(
                     abs(float(p.get("contracts", 0) or 0)) > 0
                     for p in positions
                     if p.get("symbol") == settings.trading_symbol
                 )
+                ticker = await exchange.fetch_ticker(settings.trading_symbol)
+                price = float(ticker["last"])
+
                 if not is_open:
-                    # Posisi sudah tutup — cancel order SL/TP yang tersisa
-                    try:
-                        await exchange.cancel_all_orders(settings.trading_symbol)
-                    except Exception:
-                        pass
-                    ticker = await exchange.fetch_ticker(settings.trading_symbol)
-                    exit_price = float(ticker["last"])
-                    await _record_closed_trade(pos, exit_price)
-                    await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
-                    await on_close_callback(pos, exit_price)
+                    # ditutup di luar sistem (manual / native stop / likuidasi)
+                    await _finalize_close(exchange, redis, pos, price, on_close_callback)
+                else:
+                    hit = _breached(pos["action"], price, pos["stop_loss"], pos["take_profit"])
+                    if hit:
+                        logger.warning(
+                            "Software %s @ %.6f (entry=%.6f SL=%.6f TP=%.6f) — menutup posisi",
+                            hit, price, pos["entry"], pos["stop_loss"], pos["take_profit"],
+                        )
+                        try:
+                            await _market_close(exchange, pos["action"], pos["size"])
+                        except Exception as e:
+                            logger.error("Gagal menutup posisi (software stop): %s", e)
+                        else:
+                            await _finalize_close(exchange, redis, pos, price, on_close_callback)
             except Exception as e:
                 logger.warning("monitor_position error: %s", e)
         await asyncio.sleep(POLL_INTERVAL)
