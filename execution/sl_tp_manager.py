@@ -111,10 +111,11 @@ async def monitor_position(on_close_callback) -> None:
             try:
                 exchange = await get_exchange()
                 positions = await exchange.fetch_positions([settings.trading_symbol])
+                # ccxt normalizes symbol to unified format — don't filter by symbol,
+                # fetch_positions already scoped to our trading symbol.
                 is_open = any(
                     abs(float(p.get("contracts", 0) or 0)) > 0
                     for p in positions
-                    if p.get("symbol") == settings.trading_symbol
                 )
                 ticker = await exchange.fetch_ticker(settings.trading_symbol)
                 price = float(ticker["last"])

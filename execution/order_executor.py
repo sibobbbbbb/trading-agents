@@ -83,10 +83,11 @@ async def fetch_account_state() -> AccountState:
     # Cek posisi terbuka di futures
     try:
         positions = await exchange.fetch_positions([settings.trading_symbol])
+        # ccxt normalizes symbol to unified format (e.g. "HYPE/USDT:USDT"), so we
+        # don't filter by symbol here — fetch_positions already scoped to our symbol.
         open_pos = sum(
             1 for p in positions
-            if p.get("symbol") == settings.trading_symbol
-            and abs(float(p.get("contracts", 0) or 0)) > 0
+            if abs(float(p.get("contracts", 0) or 0)) > 0
         )
     except Exception:
         open_pos = 0
