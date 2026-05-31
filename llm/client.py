@@ -14,7 +14,11 @@ T = TypeVar("T")
 
 _MAX_TOKENS = 2048
 _MAX_ATTEMPTS = 3
-_REQUEST_TIMEOUT = 60  # detik — reasoning model bisa butuh 30–60s
+_REQUEST_TIMEOUT = 90  # detik — reasoning model (terutama free tier) bisa lambat
+
+# Paksa output JSON valid di provider yang support; param di-drop otomatis untuk
+# model yang tidak support (mencegah error JSON malformed dari model lemah).
+litellm.drop_params = True
 
 
 def _find_json_objects(text: str) -> list[str]:
@@ -136,7 +140,6 @@ def _resolve(role: str, model_override: str | None, key_override: str | None) ->
             # disable litellm/openai-sdk internal retries — they stack with our own retry
             # loop and turn a 90s timeout into a 270s+ wait
             "num_retries": 0,
-            "timeout": 90,
             # disable DeepSeek extended thinking (incompatible with JSON-only output)
             "extra_body": {"chat_template_kwargs": {"thinking": False}},
         }
@@ -188,6 +191,7 @@ async def complete(
                 ],
                 max_tokens=_MAX_TOKENS,
                 timeout=_REQUEST_TIMEOUT,
+                response_format={"type": "json_object"},  # paksa JSON valid (di-drop kalau model tak support)
                 **resolved,   # model, api_key, + api_base/extra_body kalau NVIDIA
             )
             msg = response.choices[0].message
