@@ -1,11 +1,12 @@
 from agents.state import AccountState, TradeSignal, RiskDecision
-from config import settings
 
-MAX_RISK_PER_TRADE = 0.02
+MAX_LOSS_PER_TRADE = 0.10   # max rugi 10% equity per trade ($1 di $10)
 MIN_RISK_REWARD = 2.0
-MAX_DAILY_DRAWDOWN = 0.05
+MAX_DAILY_DRAWDOWN = 0.20   # halt kalau rugi >20% sehari (~2 trade rugi @10%)
 MIN_NOTIONAL_BUFFER = 1.05
 MAX_OPEN_POSITIONS = 1
+LIQ_BUFFER = 2.0            # likuidasi minimal 2x jarak SL dari entry
+MAX_LEVERAGE = 10           # plafon leverage
 
 
 def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
@@ -21,6 +22,9 @@ def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
     if signal.stop_loss == 0.0:
         return RiskDecision.reject("stop_loss not defined")
 
+    if signal.entry <= 0:
+        return RiskDecision.reject("invalid entry price")
+
     stop_distance = abs(signal.entry - signal.stop_loss)
     if stop_distance == 0:
         return RiskDecision.reject("stop_loss equals entry")
@@ -31,19 +35,30 @@ def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
         return RiskDecision.reject(f"R:R {rr:.2f} below minimum {MIN_RISK_REWARD}")
 
     equity = account.total_equity_usdt
-    position_size = (equity * MAX_RISK_PER_TRADE) / stop_distance
 
-    # Cap position: di futures, notional bisa sampai balance × leverage
-    max_notional = account.available_balance_usdt * settings.futures_leverage * 0.95
-    position_size = min(position_size, max_notional / signal.entry)
+    # Loss-oriented sizing: ukuran posisi dipatok supaya kalau SL kena, rugi = max_loss_usd.
+    max_loss_usd  = equity * MAX_LOSS_PER_TRADE
+    position_size = max_loss_usd / stop_distance
+    notional      = position_size * signal.entry
 
-    notional = position_size * signal.entry
+    # Auto-safe leverage: likuidasi minimal LIQ_BUFFER x jarak SL, di-cap MAX_LEVERAGE.
+    # Leverage tinggi -> margin kecil; tapi dijaga supaya SL kena sebelum likuidasi.
+    stop_pct      = stop_distance / signal.entry
+    safe_leverage = 1.0 / (LIQ_BUFFER * stop_pct)
+    leverage      = max(1, int(min(safe_leverage, MAX_LEVERAGE)))
+    margin        = notional / leverage
+
     min_notional = account.exchange_min_notional * MIN_NOTIONAL_BUFFER
     if notional < min_notional:
         return RiskDecision.reject(f"Notional {notional:.2f} below min {min_notional:.2f}")
+
+    if margin > account.available_balance_usdt * 0.95:
+        return RiskDecision.reject(
+            f"Margin {margin:.2f} exceeds available {account.available_balance_usdt:.2f}"
+        )
 
     fee_estimate = notional * 0.002
     if fee_estimate > equity * 0.10:
         return RiskDecision.reject("Fee exceeds 10% of equity")
 
-    return RiskDecision.approve(position_size=position_size)
+    return RiskDecision.approve(position_size=position_size, leverage=leverage)

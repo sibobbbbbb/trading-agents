@@ -41,10 +41,14 @@ async def is_halted() -> bool:
     return bool(await redis.exists(KILL_SWITCH_KEY))
 
 
-async def execute_order(signal: TradeSignal, position_size: float) -> dict | None:
+async def execute_order(signal: TradeSignal, position_size: float, leverage: int = 1) -> dict | None:
     if await is_halted():
         return None
     exchange = await get_exchange()
+    try:
+        await exchange.set_leverage(leverage, settings.trading_symbol)
+    except Exception:
+        pass  # kalau set_leverage gagal, lanjut pakai leverage exchange saat ini
     side = "buy" if signal.action == "LONG" else "sell"
     for attempt in range(MAX_RETRIES):
         try:

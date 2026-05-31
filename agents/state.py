@@ -25,10 +25,12 @@ class RiskDecision:
     status: str
     reason: str
     position_size: float = 0.0
+    leverage: int = 1
 
     @classmethod
-    def approve(cls, position_size: float) -> RiskDecision:
-        return cls(status=RiskDecisionStatus.APPROVE, reason="", position_size=position_size)
+    def approve(cls, position_size: float, leverage: int = 1) -> RiskDecision:
+        return cls(status=RiskDecisionStatus.APPROVE, reason="",
+                   position_size=position_size, leverage=leverage)
 
     @classmethod
     def reject(cls, reason: str) -> RiskDecision:

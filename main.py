@@ -115,7 +115,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             if risk_decision.status == RiskDecisionStatus.APPROVE:
                 sig = trade_signal
                 try:
-                    filled = await execute_order(sig, risk_decision.position_size)
+                    filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
                 except Exception as e:
                     logger.error("execute_order failed: %s", e)
                     await notify_error("execute_order", str(e))
