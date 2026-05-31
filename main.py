@@ -24,7 +24,7 @@ from monitoring.metrics import (signals_total, risk_rejections_total,
 from store.postgres import create_tables
 from store.redis_client import get_redis
 
-TICK_INTERVAL = 60  # seconds; graph fires once per 1h candle close, poll every 60s
+TICK_INTERVAL = 300  # seconds; 1h candles don't change meaningfully per-minute
 
 
 async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:

@@ -32,6 +32,16 @@ async def reasoning_node(state: AgentState) -> AgentState:
         state.trade_signal = TradeSignal(action="HOLD", reasoning="insufficient data")
         return state
 
+    # Skip LLM call entirely when TA is NEUTRAL and sentiment is weak — saves ~70% of
+    # reasoning cost since sideways markets produce no actionable signal anyway.
+    from engines.types import Bias
+    if state.ta_signal.bias == Bias.NEUTRAL and abs(state.sentiment_signal.score) < 0.4:
+        state.trade_signal = TradeSignal(
+            action="HOLD", confidence=0.20,
+            reasoning=f"TA NEUTRAL ADX={state.ta_signal.adx:.1f} sentiment={state.sentiment_signal.score:+.2f} — skipped LLM",
+        )
+        return state
+
     @dataclasses.dataclass
     class _Output:
         action: str
