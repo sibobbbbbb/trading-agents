@@ -115,10 +115,41 @@ def _schema_for(response_format: type) -> dict[str, str]:
     }
 
 
+def _resolve(role: str, model_override: str | None, key_override: str | None) -> dict:
+    """Return litellm kwargs (model, api_key, + optional api_base / extra_body)
+    based on LLM_PROVIDER env setting. Callers can still override model/key."""
+    if model_override:
+        return {"model": model_override, "api_key": key_override or settings.llm_api_key}
+
+    provider = settings.llm_provider.lower()
+
+    if provider == "nvidia":
+        model = (
+            settings.nvidia_reasoning_model
+            if role == "reasoning"
+            else settings.nvidia_sentiment_model
+        )
+        return {
+            "model": f"openai/{model}",   # litellm treats NVIDIA NIM as OpenAI-compatible
+            "api_key": key_override or settings.nvidia_api_key,
+            "api_base": settings.nvidia_base_url,
+            # disable DeepSeek extended thinking (incompatible with JSON-only output)
+            "extra_body": {"chat_template_kwargs": {"thinking": False}},
+        }
+
+    # default: openrouter
+    model = (
+        settings.reasoning_llm_model
+        if role == "reasoning"
+        else settings.sentiment_llm_model
+    )
+    return {"model": model, "api_key": key_override or settings.llm_api_key}
+
+
 async def complete(
     prompt: str,
     response_format: Type[T],
-    role: str = "reasoning",        # ✅ tambahan: "reasoning" | "sentiment"
+    role: str = "reasoning",   # "reasoning" | "sentiment"
     model: str | None = None,
     api_key: str | None = None,
 ) -> T:
@@ -126,12 +157,8 @@ async def complete(
     schema = _schema_for(response_format)
     keys = list(schema.keys())
 
-    # role-based model routing — falls back ke llm_model jika tidak di-set
-    effective_model = model or (
-        settings.reasoning_llm_model or settings.llm_model
-        if role == "reasoning"
-        else settings.sentiment_llm_model or settings.llm_model
-    )
+    resolved = _resolve(role, model, api_key)
+    effective_model = resolved["model"]
 
     system_msg = (
         "You are a precise JSON-only assistant. "
@@ -151,14 +178,13 @@ async def complete(
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
             response = await litellm.acompletion(
-                model=effective_model,
                 messages=[
                     {"role": "system", "content": system_msg},
                     {"role": "user", "content": user_msg},
                 ],
-                api_key=api_key or settings.llm_api_key,
                 max_tokens=_MAX_TOKENS,
-                timeout=_REQUEST_TIMEOUT,   # ✅ Fix: timeout per request
+                timeout=_REQUEST_TIMEOUT,
+                **resolved,   # model, api_key, + api_base/extra_body kalau NVIDIA
             )
             msg = response.choices[0].message
             text = (msg.content or "").strip()

@@ -10,10 +10,20 @@ class Settings(BaseSettings):
     exchange_api_secret: str = ""
     trading_symbol: str = "BTCUSDT"
 
-    llm_model: str = "claude-sonnet-4-20250514"
+    # LLM provider: "openrouter" | "nvidia"
+    llm_provider: str = "openrouter"
+
+    # OpenRouter
     llm_api_key: str = ""
-    sentiment_llm_model: str = ""  # falls back to llm_model if not set
-    reasoning_llm_model: str = ""  # falls back to llm_model if not set
+    sentiment_llm_model: str = "openrouter/deepseek/deepseek-v4-flash"
+    reasoning_llm_model: str = "openrouter/deepseek/deepseek-v4-pro"
+
+    # NVIDIA NIM (free tier — https://integrate.api.nvidia.com/v1)
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_reasoning_model: str = "deepseek-ai/deepseek-v4-pro"
+    nvidia_sentiment_model: str = "deepseek-ai/deepseek-v4-pro"
+
     min_signal_confidence: float = 0.60
 
     redis_url: str = "redis://localhost:6379"
