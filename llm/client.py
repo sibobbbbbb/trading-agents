@@ -130,9 +130,13 @@ def _resolve(role: str, model_override: str | None, key_override: str | None) ->
             else settings.nvidia_sentiment_model
         )
         return {
-            "model": f"openai/{model}",   # litellm treats NVIDIA NIM as OpenAI-compatible
+            "model": f"openai/{model}",   # litellm routes NVIDIA NIM via OpenAI-compatible SDK
             "api_key": key_override or settings.nvidia_api_key,
             "api_base": settings.nvidia_base_url,
+            # disable litellm/openai-sdk internal retries — they stack with our own retry
+            # loop and turn a 90s timeout into a 270s+ wait
+            "num_retries": 0,
+            "timeout": 90,
             # disable DeepSeek extended thinking (incompatible with JSON-only output)
             "extra_body": {"chat_template_kwargs": {"thinking": False}},
         }
