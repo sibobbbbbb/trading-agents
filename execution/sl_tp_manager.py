@@ -28,6 +28,11 @@ async def _place_protective_leg(
     Return True kalau salah satu strategi berhasil.
     """
     strategies = [
+        # Portfolio Margin conditional (papi /um/conditional/order) — fix untuk -4120
+        # "use the Algo Order API". Akun subaccount PM menolak conditional di fapi biasa.
+        {"stopPrice": trigger, "closePosition": True, "workingType": "MARK_PRICE", "portfolioMargin": True},
+        {"stopPrice": trigger, "reduceOnly": True, "portfolioMargin": True},
+        # Futures biasa (fapi) — untuk akun non-PM.
         {"stopPrice": trigger, "closePosition": True, "workingType": "MARK_PRICE"},
         {"stopPrice": trigger, "closePosition": True},
         {"stopPrice": trigger, "reduceOnly": True, "workingType": "MARK_PRICE"},
@@ -47,18 +52,26 @@ async def _place_protective_leg(
 
 
 async def _verify_native(exchange) -> int:
-    """Hitung jumlah conditional order (SL/TP) yang benar-benar aktif di exchange."""
-    try:
-        orders = await exchange.fetch_open_orders(settings.trading_symbol)
-    except Exception as e:
-        logger.warning("Gagal verifikasi native orders: %s", e)
-        return 0
-    n = 0
-    for o in orders:
-        otype = (o.get("type") or "").upper()
-        if "STOP" in otype or "TAKE_PROFIT" in otype:
-            n += 1
-    return n
+    """Hitung jumlah conditional order (SL/TP) yang benar-benar aktif di exchange.
+    Cek endpoint futures biasa DAN Portfolio Margin (conditional PM tidak muncul di
+    fetch_open_orders biasa), lalu ambil yang terbanyak."""
+    def _count(orders) -> int:
+        n = 0
+        for o in orders or []:
+            otype = (o.get("type") or "").upper()
+            info_type = (o.get("info", {}).get("type") or o.get("info", {}).get("strategyType") or "").upper()
+            if any("STOP" in t or "TAKE_PROFIT" in t for t in (otype, info_type)):
+                n += 1
+        return n
+
+    counts = []
+    for params in ({}, {"portfolioMargin": True}):
+        try:
+            orders = await exchange.fetch_open_orders(settings.trading_symbol, params=params)
+            counts.append(_count(orders))
+        except Exception as e:
+            logger.debug("verifikasi open orders (%s) gagal: %s", params or "fapi", e)
+    return max(counts) if counts else 0
 
 
 async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
