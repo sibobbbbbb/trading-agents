@@ -52,13 +52,13 @@ def validate(signal: TradeSignal, account: AccountState) -> RiskDecision:
     if notional < min_notional:
         return RiskDecision.reject(f"Notional {notional:.2f} below min {min_notional:.2f}")
 
-    if margin > account.available_balance_usdt * 0.95:
-        return RiskDecision.reject(
-            f"Margin {margin:.2f} exceeds available {account.available_balance_usdt:.2f}"
-        )
-
+    # Gabungkan margin + fee taker (0.04% open + 0.04% close), pakai 90% buffer
+    # supaya ada ruang untuk maintenance margin dan rounding Binance.
     fee_estimate = notional * 0.002
-    if fee_estimate > equity * 0.10:
-        return RiskDecision.reject("Fee exceeds 10% of equity")
+    required = margin + fee_estimate
+    if required > account.available_balance_usdt * 0.90:
+        return RiskDecision.reject(
+            f"Margin+fee {required:.2f} exceeds 90% of available {account.available_balance_usdt:.2f}"
+        )
 
     return RiskDecision.approve(position_size=position_size, leverage=leverage)
