@@ -17,11 +17,13 @@ logger = logging.getLogger(__name__)
 
 _BASE = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
 _OFFSET_KEY = "telegram:bot_offset"
+_AWAIT_CHECK_TTL = 120  # detik — berapa lama bot nunggu simbol setelah /check
 
 _HELP_TEXT = (
     "🤖 <b>Perintah Bot Trading</b>\n\n"
     "/status — Status agent + balance\n"
     "/positions — Detail posisi terbuka\n"
+    "/check — Cek TA + sentiment koin (mis. <code>/check BTCUSDT.P</code>)\n"
     "/halt — Hentikan trading (kill switch ON)\n"
     "/resume — Lanjutkan trading (kill switch OFF)\n"
     "/close confirm — Tutup semua posisi (market order)\n"
@@ -151,6 +153,49 @@ async def _cmd_close(client: httpx.AsyncClient, chat_id: int) -> None:
                      f"❌ Error saat menutup posisi:\n<code>{html.escape(str(e)[:300])}</code>")
 
 
+async def _cmd_check(client: httpx.AsyncClient, chat_id: int, symbol: str) -> None:
+    """On-demand TA + sentiment untuk satu simbol. Terisolasi dari live trading."""
+    from engines.on_demand import analyze_symbol
+    from engines.types import Bias
+
+    await _reply(client, chat_id, f"🔍 Menganalisa <b>{html.escape(symbol)}</b>...")
+    try:
+        r = await analyze_symbol(symbol)
+    except ValueError as e:
+        await _reply(client, chat_id, f"⚠️ {html.escape(str(e))}")
+        return
+    except Exception as e:
+        await _reply(client, chat_id,
+                     f"❌ Gagal analisa:\n<code>{html.escape(str(e)[:300])}</code>")
+        return
+
+    ta = r.ta
+    bias_emoji = {Bias.BULLISH: "🟢", Bias.BEARISH: "🔴", Bias.NEUTRAL: "⚪"}.get(ta.bias, "⚪")
+    if r.sentiment_score > 0.2:
+        s_emoji = "🟢"
+    elif r.sentiment_score < -0.2:
+        s_emoji = "🔴"
+    else:
+        s_emoji = "⚪"
+
+    trend = "di atas" if r.price > ta.ema200 else "di bawah"
+    await _reply(client, chat_id,
+                 f"📊 <b>{r.symbol}</b>  —  <code>${r.price:.4f}</code>\n"
+                 f"\n<b>Struktur Chart (1h):</b>\n"
+                 f"  Bias   : {bias_emoji} {ta.bias.value}\n"
+                 f"  Trend  : harga {trend} EMA200 (<code>${ta.ema200:.4f}</code>)\n"
+                 f"  EMA9/21: <code>${ta.ema9:.4f}</code> / <code>${ta.ema21:.4f}</code>\n"
+                 f"  RSI    : <code>{ta.rsi:.1f}</code>  |  ADX: <code>{ta.adx:.1f}</code>\n"
+                 f"  MACD   : <code>{ta.macd_hist:+.4f}</code> (hist)\n"
+                 f"  Support: <code>${ta.support:.4f}</code>\n"
+                 f"  Resist : <code>${ta.resistance:.4f}</code>\n"
+                 f"  Vol    : <code>{ta.volume_ratio:.2f}x</code> rata-rata\n"
+                 f"\n<b>Sentiment:</b>\n"
+                 f"  Skor   : {s_emoji} <code>{r.sentiment_score:+.2f}</code>\n"
+                 f"  {html.escape(r.sentiment_summary[:160])}\n"
+                 f"\n<i>ℹ️ Hanya analisa — tidak memengaruhi trading.</i>")
+
+
 # ── Update dispatcher ─────────────────────────────────────────────────────────
 
 async def _handle(client: httpx.AsyncClient, message: dict) -> None:
@@ -160,7 +205,14 @@ async def _handle(client: httpx.AsyncClient, message: dict) -> None:
     if str(chat_id) != str(settings.telegram_chat_id):
         return  # abaikan chat yang tidak diotorisasi
 
+    redis = await get_redis()
+    await_key = f"telegram:await_check:{chat_id}"
+
     if not text.startswith("/"):
+        # Pesan biasa: kalau habis /check tanpa simbol, perlakukan teks ini sbg simbol.
+        if text and await redis.exists(await_key):
+            await redis.delete(await_key)
+            await _cmd_check(client, chat_id, text.split()[0])
         return
 
     # Strip @botname suffix dan normalize
@@ -172,6 +224,14 @@ async def _handle(client: httpx.AsyncClient, message: dict) -> None:
         await _cmd_status(client, chat_id)
     elif cmd == "positions":
         await _cmd_positions(client, chat_id)
+    elif cmd == "check":
+        parts = text.split()
+        if len(parts) >= 2:
+            await _cmd_check(client, chat_id, parts[1])
+        else:
+            await redis.setex(await_key, _AWAIT_CHECK_TTL, "1")
+            await _reply(client, chat_id,
+                         "🔍 Kirim simbol yang mau dicek (mis. <code>BTCUSDT.P</code> atau <code>ETHUSDT</code>).")
     elif cmd == "halt":
         await _cmd_halt(client, chat_id)
     elif cmd == "resume":
