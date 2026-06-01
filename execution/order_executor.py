@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 
 KILL_SWITCH_KEY = "agent:kill_switch"
 MAX_RETRIES = 3
-MARGIN_BUFFER = 0.90   # pakai maksimal 90% available untuk margin (sisakan untuk fee)
+MARGIN_BUFFER = 0.90        # pakai maksimal 90% available untuk margin (sisakan untuk fee)
+MAX_ENTRY_DEVIATION = 0.03  # tolak order kalau signal.entry melenceng >3% dari harga live (data stale)
 
 _exchange: ccxtpro.Exchange | None = None
 
@@ -78,6 +79,23 @@ async def execute_order(signal: TradeSignal, position_size: float, leverage: int
         return None
     exchange = await get_exchange()
     symbol = settings.trading_symbol
+
+    # Guard data stale: kalau harga sinyal jauh dari harga pasar live, candle yang
+    # dipakai TA ketinggalan zaman → entry/SL/TP tidak valid. Lebih baik skip.
+    try:
+        ticker = await exchange.fetch_ticker(symbol)
+        live_price = float(ticker["last"])
+        if signal.entry > 0 and live_price > 0:
+            deviation = abs(live_price - signal.entry) / signal.entry
+            if deviation > MAX_ENTRY_DEVIATION:
+                logger.error(
+                    "Order dibatalkan: signal.entry %.6f melenceng %.1f%% dari harga live %.6f "
+                    "(data candle stale) — skip trade",
+                    signal.entry, deviation * 100, live_price,
+                )
+                return None
+    except Exception as e:
+        logger.warning("Cek deviasi harga gagal (%s) — lanjut tanpa guard", e)
 
     actual_lev = await _apply_leverage(exchange, leverage)
 

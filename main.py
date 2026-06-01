@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,6 +38,13 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
 
         candles_1h = await source.get_candles(settings.trading_symbol, "1h", 250)
         if len(candles_1h) < 210:
+            continue
+
+        # Skip kalau candle terbaru sudah basi (>3 jam) — feed WS mungkin putus.
+        # Mencegah TA menganalisa harga lama lalu order dengan entry/SL/TP melenceng.
+        last_age = (datetime.now(timezone.utc) - candles_1h[-1].open_time).total_seconds()
+        if last_age > 3 * 3600:
+            logger.warning("Candle 1h stale (%.0f menit) — skip cycle", last_age / 60)
             continue
 
         news: list = []

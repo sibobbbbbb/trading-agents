@@ -23,13 +23,25 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
     ditangani software stop di monitor_position() yang menutup posisi via MARKET order
     (yang tetap diterima Binance) saat harga menembus level.
     """
+    # Anchor SL/TP ke harga FILL sebenarnya, bukan signal.entry. Signal.entry bisa
+    # beda jauh dari fill (slippage / data candle stale), dan kalau SL/TP dipasang
+    # dari signal.entry yang melenceng, software stop bisa langsung trigger.
+    sl_frac = abs(signal.entry - signal.stop_loss) / signal.entry if signal.entry else 0.0
+    tp_frac = abs(signal.take_profit - signal.entry) / signal.entry if signal.entry else 0.0
+    if signal.action == "LONG":
+        stop_loss = entry_price * (1 - sl_frac)
+        take_profit = entry_price * (1 + tp_frac)
+    else:  # SHORT
+        stop_loss = entry_price * (1 + sl_frac)
+        take_profit = entry_price * (1 - tp_frac)
+
     redis = await get_redis()
     pos_data = json.dumps({
         "symbol": settings.trading_symbol,
         "action": signal.action,
         "entry": entry_price,
-        "stop_loss": signal.stop_loss,
-        "take_profit": signal.take_profit,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
         "size": filled_size,
         "entry_time": datetime.now(timezone.utc).isoformat(),
     })
@@ -42,7 +54,7 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
     try:
         await exchange.create_order(
             settings.trading_symbol, "STOP_MARKET", close_side, filled_size,
-            params={"stopPrice": signal.stop_loss, "reduceOnly": True},
+            params={"stopPrice": stop_loss, "reduceOnly": True},
         )
     except Exception as e:
         native_ok = False
@@ -51,7 +63,7 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
     try:
         await exchange.create_order(
             settings.trading_symbol, "TAKE_PROFIT_MARKET", close_side, filled_size,
-            params={"stopPrice": signal.take_profit, "reduceOnly": True},
+            params={"stopPrice": take_profit, "reduceOnly": True},
         )
     except Exception as e:
         native_ok = False
@@ -59,8 +71,8 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
 
     if not native_ok:
         logger.warning(
-            "Posisi %s dilindungi SOFTWARE stop (poll %ss): SL=%.6f TP=%.6f",
-            signal.action, POLL_INTERVAL, signal.stop_loss, signal.take_profit,
+            "Posisi %s dilindungi SOFTWARE stop (poll %ss): entry=%.6f SL=%.6f TP=%.6f",
+            signal.action, POLL_INTERVAL, entry_price, stop_loss, take_profit,
         )
 
 
