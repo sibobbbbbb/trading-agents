@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import ccxt.pro as ccxtpro
 
@@ -6,8 +7,11 @@ from agents.state import TradeSignal, AccountState
 from config import settings
 from store.redis_client import get_redis
 
+logger = logging.getLogger(__name__)
+
 KILL_SWITCH_KEY = "agent:kill_switch"
 MAX_RETRIES = 3
+MARGIN_BUFFER = 0.90   # pakai maksimal 90% available untuk margin (sisakan untuk fee)
 
 _exchange: ccxtpro.Exchange | None = None
 
@@ -26,13 +30,9 @@ async def get_exchange() -> ccxtpro.Exchange:
             _exchange.set_sandbox_mode(True)
         await _exchange.load_markets()
         try:
-            await _exchange.set_leverage(settings.futures_leverage, settings.trading_symbol)
-        except Exception:
-            pass  # beberapa exchange tidak support set_leverage via API
-        try:
             await _exchange.set_margin_mode(settings.futures_margin_mode, settings.trading_symbol)
-        except Exception:
-            pass  # sudah di-set atau tidak diperlukan
+        except Exception as e:
+            logger.info("set_margin_mode skipped: %s", e)
     return _exchange
 
 
@@ -41,23 +41,82 @@ async def is_halted() -> bool:
     return bool(await redis.exists(KILL_SWITCH_KEY))
 
 
+async def _apply_leverage(exchange: ccxtpro.Exchange, requested: int) -> int:
+    """Set leverage seandal mungkin dan kembalikan leverage yang BENAR-BENAR aktif.
+
+    Binance menolak set_leverage kalau melebihi plafon simbol (mis. HYPE maks 5x).
+    Kita coba requested dulu, lalu fallback ke max plafon simbol, lalu nilai lebih
+    rendah. Hanya kembalikan leverage yang set_leverage-nya sukses, supaya sizing
+    margin di execute_order memakai angka yang sesungguhnya — mencegah -2019.
+    """
+    symbol = settings.trading_symbol
+    try:
+        mkt = exchange.market(symbol)
+        max_lev = int((mkt.get("limits", {}).get("leverage", {}) or {}).get("max") or requested)
+    except Exception:
+        max_lev = requested
+
+    candidates = [requested, max_lev, 5, 3, 1]
+    seen = set()
+    for lev in candidates:
+        lev = max(1, int(lev))
+        if lev in seen:
+            continue
+        seen.add(lev)
+        try:
+            await exchange.set_leverage(lev, symbol)
+            logger.info("Leverage aktif: %dx (%s)", lev, symbol)
+            return lev
+        except Exception as e:
+            logger.warning("set_leverage(%dx) gagal: %s", lev, e)
+    logger.warning("Semua set_leverage gagal — asumsi 1x untuk sizing aman")
+    return 1
+
+
 async def execute_order(signal: TradeSignal, position_size: float, leverage: int = 1) -> dict | None:
     if await is_halted():
         return None
     exchange = await get_exchange()
+    symbol = settings.trading_symbol
+
+    actual_lev = await _apply_leverage(exchange, leverage)
+
+    # Cap size ke yang muat di margin tersedia pada leverage yang benar-benar aktif.
+    # Capping hanya mengecilkan posisi → max-loss ≤ target, jadi aman.
     try:
-        await exchange.set_leverage(leverage, settings.trading_symbol)
+        bal = await exchange.fetch_balance()
+        free = float(bal["USDT"].get("free", 0))
+    except Exception as e:
+        logger.warning("fetch_balance gagal saat sizing: %s", e)
+        free = 0.0
+
+    if free > 0 and actual_lev > 0 and signal.entry > 0:
+        max_notional = free * MARGIN_BUFFER * actual_lev
+        max_size = max_notional / signal.entry
+        if position_size > max_size:
+            logger.warning(
+                "Cap size %.6f -> %.6f (lev %dx, free $%.2f) untuk cegah -2019",
+                position_size, max_size, actual_lev, free,
+            )
+            position_size = max_size
+
+    try:
+        position_size = float(exchange.amount_to_precision(symbol, position_size))
     except Exception:
-        pass  # kalau set_leverage gagal, lanjut pakai leverage exchange saat ini
+        pass
+    if position_size <= 0:
+        logger.error("Size 0 setelah capping — order dibatalkan (margin tidak cukup)")
+        return None
+
     side = "buy" if signal.action == "LONG" else "sell"
     for attempt in range(MAX_RETRIES):
         try:
             order = await exchange.create_market_order(
-                settings.trading_symbol, side, position_size,
+                symbol, side, position_size,
                 params={"reduceOnly": False},
             )
             for _ in range(10):
-                status = await exchange.fetch_order(order["id"], settings.trading_symbol)
+                status = await exchange.fetch_order(order["id"], symbol)
                 if status["status"] == "closed":
                     return status
                 await asyncio.sleep(1)
