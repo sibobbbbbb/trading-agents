@@ -15,13 +15,59 @@ POSITION_KEY_PREFIX = "position"
 POLL_INTERVAL = 20  # detik — software SL/TP cek harga setiap interval ini
 
 
-async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
-    """Simpan posisi ke Redis, lalu coba pasang SL/TP native (best-effort).
+async def _place_protective_leg(
+    exchange, order_type: str, close_side: str, size: float, trigger: float
+) -> bool:
+    """Pasang satu leg proteksi (STOP_MARKET / TAKE_PROFIT_MARKET) di Binance.
 
-    Banyak akun/region Binance menolak STOP_MARKET/TAKE_PROFIT_MARKET lewat endpoint
-    futures biasa (error -4120 "use the Algo Order API"). Kalau native gagal, proteksi
-    ditangani software stop di monitor_position() yang menutup posisi via MARKET order
-    (yang tetap diterima Binance) saat harga menembus level.
+    Coba beberapa strategi berurutan karena akun berbeda menerima format berbeda:
+    1. closePosition=True + MARK_PRICE  ← cara kanonik Binance (sama dgn tombol SL/TP di UI)
+    2. closePosition=True               ← tanpa workingType kalau ditolak
+    3. reduceOnly + quantity + MARK_PRICE
+    4. reduceOnly + quantity
+    Return True kalau salah satu strategi berhasil.
+    """
+    strategies = [
+        {"stopPrice": trigger, "closePosition": True, "workingType": "MARK_PRICE"},
+        {"stopPrice": trigger, "closePosition": True},
+        {"stopPrice": trigger, "reduceOnly": True, "workingType": "MARK_PRICE"},
+        {"stopPrice": trigger, "reduceOnly": True},
+    ]
+    for params in strategies:
+        try:
+            # amount diabaikan ccxt kalau closePosition diset; dipakai kalau reduceOnly.
+            await exchange.create_order(
+                settings.trading_symbol, order_type, close_side, size, None, params
+            )
+            return True
+        except Exception as e:
+            logger.warning("native %s gagal (%s): %s",
+                           order_type, "+".join(k for k in params if k != "stopPrice"), e)
+    return False
+
+
+async def _verify_native(exchange) -> int:
+    """Hitung jumlah conditional order (SL/TP) yang benar-benar aktif di exchange."""
+    try:
+        orders = await exchange.fetch_open_orders(settings.trading_symbol)
+    except Exception as e:
+        logger.warning("Gagal verifikasi native orders: %s", e)
+        return 0
+    n = 0
+    for o in orders:
+        otype = (o.get("type") or "").upper()
+        if "STOP" in otype or "TAKE_PROFIT" in otype:
+            n += 1
+    return n
+
+
+async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
+    """Simpan posisi ke Redis, lalu pasang SL/TP NATIVE di Binance (utama) dengan
+    software stop sebagai backup.
+
+    Native order = terdaftar di exchange, tetap dieksekusi Binance walau agent mati.
+    Kalau native ditolak (mis. -4120), software stop di monitor_position() yang
+    menutup posisi via MARKET order saat harga menembus level (butuh agent hidup).
     """
     # Anchor SL/TP ke harga FILL sebenarnya, bukan signal.entry. Signal.entry bisa
     # beda jauh dari fill (slippage / data candle stale), dan kalau SL/TP dipasang
@@ -35,6 +81,15 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
         stop_loss = entry_price * (1 + sl_frac)
         take_profit = entry_price * (1 - tp_frac)
 
+    exchange = await get_exchange()
+    close_side = "sell" if signal.action == "LONG" else "buy"  # sisi untuk menutup posisi
+
+    sl_ok = await _place_protective_leg(exchange, "STOP_MARKET", close_side, filled_size, stop_loss)
+    tp_ok = await _place_protective_leg(exchange, "TAKE_PROFIT_MARKET", close_side, filled_size, take_profit)
+
+    active = await _verify_native(exchange)
+    native_protected = sl_ok and tp_ok and active >= 2
+
     redis = await get_redis()
     pos_data = json.dumps({
         "symbol": settings.trading_symbol,
@@ -44,35 +99,21 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
         "take_profit": take_profit,
         "size": filled_size,
         "entry_time": datetime.now(timezone.utc).isoformat(),
+        "native_protected": native_protected,
     })
     await redis.set(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}", pos_data)
 
-    exchange = await get_exchange()
-    close_side = "sell" if signal.action == "LONG" else "buy"  # sisi untuk menutup posisi
-
-    native_ok = True
-    try:
-        await exchange.create_order(
-            settings.trading_symbol, "STOP_MARKET", close_side, filled_size,
-            params={"stopPrice": stop_loss, "reduceOnly": True},
+    if native_protected:
+        logger.info(
+            "Posisi %s dilindungi NATIVE Binance (SL/TP terdaftar, %d order aktif): "
+            "entry=%.6f SL=%.6f TP=%.6f",
+            signal.action, active, entry_price, stop_loss, take_profit,
         )
-    except Exception as e:
-        native_ok = False
-        logger.warning("Native Stop Loss ditolak (%s) — fallback ke software stop", e)
-
-    try:
-        await exchange.create_order(
-            settings.trading_symbol, "TAKE_PROFIT_MARKET", close_side, filled_size,
-            params={"stopPrice": take_profit, "reduceOnly": True},
-        )
-    except Exception as e:
-        native_ok = False
-        logger.warning("Native Take Profit ditolak (%s) — fallback ke software stop", e)
-
-    if not native_ok:
+    else:
         logger.warning(
-            "Posisi %s dilindungi SOFTWARE stop (poll %ss): entry=%.6f SL=%.6f TP=%.6f",
-            signal.action, POLL_INTERVAL, entry_price, stop_loss, take_profit,
+            "Native SL/TP tidak lengkap (sl=%s tp=%s, %d aktif) — SOFTWARE stop backup "
+            "(poll %ss): entry=%.6f SL=%.6f TP=%.6f",
+            sl_ok, tp_ok, active, POLL_INTERVAL, entry_price, stop_loss, take_profit,
         )
 
 
@@ -135,6 +176,11 @@ async def monitor_position(on_close_callback) -> None:
                 if not is_open:
                     # ditutup di luar sistem (manual / native stop / likuidasi)
                     await _finalize_close(exchange, redis, pos, price, on_close_callback)
+                elif pos.get("native_protected"):
+                    # Native SL/TP terdaftar di Binance (pakai MARK_PRICE). Jangan
+                    # software-close di harga 'last' supaya tidak ke-trigger wick lebih
+                    # awal; cukup tunggu Binance eksekusi lalu bookkeeping (is_open=False).
+                    pass
                 else:
                     hit = _breached(pos["action"], price, pos["stop_loss"], pos["take_profit"])
                     if hit:

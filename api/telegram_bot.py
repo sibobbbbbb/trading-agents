@@ -84,12 +84,15 @@ async def _cmd_positions(client: httpx.AsyncClient, chat_id: int) -> None:
         size = float(pos.get("size", 0))
         sl_pct = abs(entry - sl) / entry * 100 if entry else 0
         tp_pct = abs(tp - entry) / entry * 100 if entry else 0
+        prot = ("🛡️ NATIVE (terdaftar di Binance)" if pos.get("native_protected")
+                else "⚙️ SOFTWARE stop (butuh agent hidup)")
         lines.append(
             f"\n<b>Agent record:</b>\n"
             f"  Arah  : {pos.get('action')}  |  Size: {size} (≈${size * entry:.2f})\n"
             f"  Entry : <code>${entry:.4f}</code>\n"
             f"  SL    : <code>${sl:.4f}</code> (-{sl_pct:.2f}%)\n"
             f"  TP    : <code>${tp:.4f}</code> (+{tp_pct:.2f}%)\n"
+            f"  Proteksi: {prot}\n"
             f"  Waktu : {pos.get('entry_time', '?')}"
         )
     else:
