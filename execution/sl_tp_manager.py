@@ -1,7 +1,13 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
+import time
+import urllib.parse
 from datetime import datetime, timezone
+
+import httpx
 
 from agents.state import TradeSignal
 from config import settings
@@ -14,64 +20,130 @@ logger = logging.getLogger(__name__)
 POSITION_KEY_PREFIX = "position"
 POLL_INTERVAL = 20  # detik — software SL/TP cek harga setiap interval ini
 
+# Sejak 2025-12-09 Binance memindah conditional order (STOP_MARKET/TAKE_PROFIT_MARKET)
+# ke endpoint Algo baru; endpoint /fapi/v1/order lama menolak dgn -4120. ccxt 4.3.89
+# belum punya endpoint ini, jadi kita panggil manual (signed).
+_FAPI_BASE_LIVE = "https://fapi.binance.com"
+_FAPI_BASE_TEST = "https://testnet.binancefuture.com"
+
+
+async def _signed_request(method: str, path: str, params: dict):
+    """Signed Binance Futures REST call (untuk endpoint Algo yg belum ada di ccxt 4.3.89)."""
+    base = _FAPI_BASE_TEST if settings.exchange_testnet else _FAPI_BASE_LIVE
+    p = {**params, "recvWindow": 5000, "timestamp": int(time.time() * 1000)}
+    query = urllib.parse.urlencode(p)
+    sig = hmac.new(settings.exchange_api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+    url = f"{base}{path}?{query}&signature={sig}"
+    headers = {"X-MBX-APIKEY": settings.exchange_api_key}
+    async with httpx.AsyncClient(timeout=10) as client:
+        r = await client.request(method, url, headers=headers)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+    return r.json() if r.text else {}
+
+
+async def _algo_conditional_order(
+    exchange, order_type: str, side: str, trigger: float, size: float,
+    close_position: bool, working_type: str = "MARK_PRICE",
+) -> dict:
+    """Pasang conditional order via endpoint Algo BARU Binance (POST /fapi/v1/algoOrder,
+    algoType=CONDITIONAL). Signed manual karena ccxt 4.3.89 belum support endpoint ini.
+    Raise kalau HTTP != 200."""
+    params = {
+        "algoType": "CONDITIONAL",
+        "symbol": settings.trading_symbol,
+        "side": side.upper(),
+        "type": order_type,
+        "triggerPrice": exchange.price_to_precision(settings.trading_symbol, trigger),
+        "workingType": working_type,
+    }
+    if close_position:
+        params["closePosition"] = "true"
+    else:
+        params["quantity"] = exchange.amount_to_precision(settings.trading_symbol, size)
+        params["reduceOnly"] = "true"
+    return await _signed_request("POST", "/fapi/v1/algoOrder", params)
+
+
+async def _cancel_algo_orders() -> None:
+    """Batalkan semua conditional algo order untuk simbol (mis. leg TP yg tersisa setelah
+    SL kena). Endpoint lama cancel_all_orders TIDAK menyentuh algo order baru."""
+    try:
+        orders = await _signed_request("GET", "/fapi/v1/openAlgoOrders",
+                                       {"symbol": settings.trading_symbol})
+    except Exception as e:
+        logger.warning("query open algo orders gagal: %s", str(e)[:160])
+        return
+    for o in orders or []:
+        algo_id = o.get("algoId")
+        if algo_id is None:
+            continue
+        try:
+            await _signed_request("DELETE", "/fapi/v1/algoOrder", {"algoId": algo_id})
+        except Exception as e:
+            logger.warning("cancel algo %s gagal: %s", algo_id, str(e)[:160])
+
 
 async def _place_protective_leg(
     exchange, order_type: str, close_side: str, size: float, trigger: float
 ) -> bool:
     """Pasang satu leg proteksi (STOP_MARKET / TAKE_PROFIT_MARKET) di Binance.
 
-    Coba beberapa strategi berurutan karena akun berbeda menerima format berbeda:
-    1. closePosition=True + MARK_PRICE  ← cara kanonik Binance (sama dgn tombol SL/TP di UI)
-    2. closePosition=True               ← tanpa workingType kalau ditolak
-    3. reduceOnly + quantity + MARK_PRICE
-    4. reduceOnly + quantity
-    Return True kalau salah satu strategi berhasil.
+    Urutan: endpoint Algo BARU dulu (wajib sejak migrasi Binance 2025-12-09), lalu
+    fallback ke endpoint lama via ccxt untuk akun yang belum dimigrasi.
+    Return True kalau salah satu berhasil.
     """
+    # 1) Endpoint Algo baru (signed manual) — closePosition lalu reduceOnly.
+    for close_pos in (True, False):
+        try:
+            await _algo_conditional_order(exchange, order_type, close_side, trigger, size, close_pos)
+            return True
+        except Exception as e:
+            logger.warning("algoOrder %s (%s) gagal: %s",
+                           order_type, "closePosition" if close_pos else "reduceOnly", str(e)[:160])
+
+    # 2) Fallback: endpoint lama via ccxt (untuk akun yg belum kena migrasi).
     strategies = [
-        # Portfolio Margin conditional (papi /um/conditional/order) — fix untuk -4120
-        # "use the Algo Order API". Akun subaccount PM menolak conditional di fapi biasa.
-        {"stopPrice": trigger, "closePosition": True, "workingType": "MARK_PRICE", "portfolioMargin": True},
-        {"stopPrice": trigger, "reduceOnly": True, "portfolioMargin": True},
-        # Futures biasa (fapi) — untuk akun non-PM.
         {"stopPrice": trigger, "closePosition": True, "workingType": "MARK_PRICE"},
-        {"stopPrice": trigger, "closePosition": True},
         {"stopPrice": trigger, "reduceOnly": True, "workingType": "MARK_PRICE"},
         {"stopPrice": trigger, "reduceOnly": True},
     ]
     for params in strategies:
         try:
-            # amount diabaikan ccxt kalau closePosition diset; dipakai kalau reduceOnly.
             await exchange.create_order(
                 settings.trading_symbol, order_type, close_side, size, None, params
             )
             return True
         except Exception as e:
-            logger.warning("native %s gagal (%s): %s",
-                           order_type, "+".join(k for k in params if k != "stopPrice"), e)
+            logger.warning("native(lama) %s gagal (%s): %s",
+                           order_type, "+".join(k for k in params if k != "stopPrice"), str(e)[:160])
     return False
 
 
 async def _verify_native(exchange) -> int:
-    """Hitung jumlah conditional order (SL/TP) yang benar-benar aktif di exchange.
-    Cek endpoint futures biasa DAN Portfolio Margin (conditional PM tidak muncul di
-    fetch_open_orders biasa), lalu ambil yang terbanyak."""
-    def _count(orders) -> int:
-        n = 0
-        for o in orders or []:
-            otype = (o.get("type") or "").upper()
-            info_type = (o.get("info", {}).get("type") or o.get("info", {}).get("strategyType") or "").upper()
-            if any("STOP" in t or "TAKE_PROFIT" in t for t in (otype, info_type)):
-                n += 1
-        return n
+    """Hitung conditional order (SL/TP) yang benar-benar aktif. Utama lewat endpoint
+    Algo baru (/fapi/v1/openAlgoOrders); fallback ke fetch_open_orders lama."""
+    try:
+        orders = await _signed_request("GET", "/fapi/v1/openAlgoOrders",
+                                       {"symbol": settings.trading_symbol})
+        if isinstance(orders, list):
+            return sum(
+                1 for o in orders
+                if "STOP" in (o.get("type") or "").upper()
+                or "TAKE_PROFIT" in (o.get("type") or "").upper()
+            )
+    except Exception as e:
+        logger.debug("verifikasi algo open orders gagal: %s", str(e)[:160])
 
-    counts = []
-    for params in ({}, {"portfolioMargin": True}):
-        try:
-            orders = await exchange.fetch_open_orders(settings.trading_symbol, params=params)
-            counts.append(_count(orders))
-        except Exception as e:
-            logger.debug("verifikasi open orders (%s) gagal: %s", params or "fapi", e)
-    return max(counts) if counts else 0
+    try:
+        orders = await exchange.fetch_open_orders(settings.trading_symbol)
+        return sum(
+            1 for o in orders
+            if "STOP" in (o.get("type") or "").upper()
+            or "TAKE_PROFIT" in (o.get("type") or "").upper()
+        )
+    except Exception:
+        return 0
 
 
 async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: float) -> None:
@@ -100,8 +172,10 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
     sl_ok = await _place_protective_leg(exchange, "STOP_MARKET", close_side, filled_size, stop_loss)
     tp_ok = await _place_protective_leg(exchange, "TAKE_PROFIT_MARKET", close_side, filled_size, take_profit)
 
+    # Algo order baru tidak selalu muncul di fetch_open_orders lama, jadi flag native
+    # didasarkan pada keberhasilan penempatan (POST 200). _verify_native cuma info tambahan.
+    native_protected = sl_ok and tp_ok
     active = await _verify_native(exchange)
-    native_protected = sl_ok and tp_ok and active >= 2
 
     redis = await get_redis()
     pos_data = json.dumps({
@@ -158,6 +232,7 @@ async def _finalize_close(exchange, redis, pos: dict, exit_price: float, on_clos
         await exchange.cancel_all_orders(settings.trading_symbol)
     except Exception:
         pass
+    await _cancel_algo_orders()  # bersihkan leg algo yg tersisa (TP/SL pasangannya)
     await _record_closed_trade(pos, exit_price)
     await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
     await on_close_callback(pos, exit_price)
