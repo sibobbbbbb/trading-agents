@@ -105,6 +105,36 @@ async def fetch_account_state() -> AccountState:
     )
 
 
+async def close_all_positions() -> list[dict]:
+    """Market-close semua posisi terbuka dan hapus record Redis."""
+    exchange = await get_exchange()
+    redis = await get_redis()
+
+    positions = await exchange.fetch_positions([settings.trading_symbol])
+    open_pos = [p for p in positions if abs(float(p.get("contracts", 0) or 0)) > 0]
+
+    results = []
+    for p in open_pos:
+        contracts = float(p.get("contracts", 0) or 0)
+        side = p.get("side", "")
+        close_side = "sell" if side == "long" else "buy"
+        symbol = p.get("symbol", settings.trading_symbol)
+        size = abs(contracts)
+        order = await exchange.create_market_order(
+            symbol, close_side, size,
+            params={"reduceOnly": True},
+        )
+        results.append({
+            "symbol": symbol,
+            "side": side,
+            "size": size,
+            "order_id": order.get("id"),
+        })
+
+    await redis.delete(f"position:{settings.trading_symbol}")
+    return results
+
+
 async def fetch_market_context() -> dict:
     """Current funding rate and open interest for the trading symbol.
     Any failure degrades to 0.0 so a data gap never blocks a cycle."""

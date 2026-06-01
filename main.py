@@ -12,6 +12,7 @@ from agents.state import AgentState, RiskDecisionStatus
 from api.telegram import (notify_restart, notify_trade_opened,
                            notify_trade_closed, notify_halt, notify_decision,
                            notify_error)
+from api.telegram_bot import run_bot
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state, fetch_market_context
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
@@ -158,6 +159,7 @@ async def main() -> None:
         poll_news(settings.trading_symbol, news_queue),
         run_agent_loop(source, news_queue),
         monitor_position(on_position_close),
+        run_bot(),
     )
 
 
