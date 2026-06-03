@@ -1,7 +1,7 @@
 # Crypto Trading Agent — Dokumentasi Lengkap
 
-> **Autonomous crypto trading agent** berbasis Python, menggunakan **LangGraph** sebagai orkestrator stateful dan **DSPy/LiteLLM** sebagai lapisan reasoning/prompt optimization.  
-> Menargetkan **Binance** (spot → futures) dan dirancang untuk akun mikro dengan modal rendah.
+> **Autonomous crypto trading agent** berbasis Python, menggunakan **LangGraph** sebagai orkestrator stateful dan **LiteLLM** sebagai lapisan reasoning/sentiment via multi-provider LLM (OpenRouter / NVIDIA NIM).
+> Menargetkan **Binance USDⓈ-M Futures** dan dirancang untuk akun mikro dengan modal rendah.
 
 ---
 
@@ -12,7 +12,7 @@
 3. [Struktur Direktori](#3-struktur-direktori)
 4. [Setup & Instalasi](#4-setup--instalasi)
 5. [Konfigurasi](#5-konfigurasi)
-6. [LangGraph Pipeline](#6-langgraph-pipeline)
+6. [LangGraph Pipeline & Agent Loop](#6-langgraph-pipeline--agent-loop)
 7. [Komponen Detail](#7-komponen-detail)
    - [7.1 Agents — State & Graph](#71-agents--state--graph)
    - [7.2 Engines — TA & Sentiment](#72-engines--ta--sentiment)
@@ -20,74 +20,86 @@
    - [7.4 Execution — Order Executor & SL/TP Manager](#74-execution--order-executor--sltp-manager)
    - [7.5 Ingestion — WebSocket, News Poller, Data Source](#75-ingestion--websocket-news-poller-data-source)
    - [7.6 LLM Client](#76-llm-client)
-   - [7.7 API Layer — FastAPI, Telegram, Kill Switch](#77-api-layer--fastapi-telegram-kill-switch)
-   - [7.8 Store — Redis & PostgreSQL](#78-store--redis--postgresql)
-   - [7.9 Monitoring — Prometheus Metrics](#79-monitoring--prometheus-metrics)
-   - [7.10 Backtesting Engine](#710-backtesting-engine)
-8. [API Endpoints](#8-api-endpoints)
-9. [Testing](#9-testing)
-10. [Deployment](#10-deployment)
-11. [Development Guide](#11-development-guide)
+   - [7.7 API Layer — FastAPI, Telegram Notif, Telegram Bot, Kill Switch](#77-api-layer--fastapi-telegram-notif-telegram-bot-kill-switch)
+   - [7.8 On-Demand Analysis (`/check`)](#78-on-demand-analysis-check)
+   - [7.9 Store — Redis & PostgreSQL](#79-store--redis--postgresql)
+   - [7.10 Monitoring — Prometheus Metrics](#710-monitoring--prometheus-metrics)
+   - [7.11 Backtesting Engine](#711-backtesting-engine)
+8. [Operational Scripts](#8-operational-scripts)
+9. [API Endpoints](#9-api-endpoints)
+10. [Testing](#10-testing)
+11. [Deployment](#11-deployment)
+12. [Development Guide](#12-development-guide)
 
 ---
 
 ## 1. Arsitektur Sistem
 
-Sistem berjalan sebagai **stateful graph 5 lapisan** di mana setiap node adalah coroutine Python asinkronus terpisah:
+Sistem berjalan sebagai **stateful graph 5 lapisan** (decision engine) yang di-orkestrasi oleh sebuah **agent loop** terpisah. Eksekusi order terjadi **di luar graph** untuk menjaga pemisahan tegas antara *keputusan* dan *aksi*.
 
 ```
+ ═══════════════════ INSIDE LANGGRAPH (agents/graph.py) ═══════════════════
+
                       ┌───────────────────┐
                       │      START        │
                       └────────┬──────────┘
                                │
-                    ┌──────────┴──────────┐
+                    ┌──────────┴──────────┐   (paralel)
                     │                     │
-              ┌─────▼─────┐        ┌──────▼──────┐
+              ┌─────▼─────┐        ┌──────▼───────┐
               │  ta_node   │        │sentiment_node│
-              │ (TA Engine)│        │(Sentiment)   │
+              │ (TA Engine)│        │(LLM scorer)  │
               └─────┬─────┘        └──────┬───────┘
                     │                     │
                     └──────────┬──────────┘
                                │
-                      ┌───────▼────────┐
-                      │  reasoning_node │  ← DSPy/LiteLLM chain-of-thought
-                      │  (LLM merger)   │
-                      └───────┬────────┘
-                              │
-                      ┌───────▼────────┐
-                      │   risk_gate     │  ← NON-BYPASSABLE, deterministik
-                      │  (conditional)  │
-                      └───────┬────────┘
-                              │
-              ┌───────────────┼───────────────┐
-              │ APPROVE       │ REJECT/HALT    │
-              ▼               ▼                │
-      ┌───────────────┐      │                │
-      │ order_executor │     │                │
-      └───────┬───────┘      │                │
-              │              │                │
-      ┌───────▼───────┐     │                │
-      │ sl_tp_manager  │     │                │
-      │ (OCO attach)   │     │                │
-      └───────┬───────┘     │                │
-              │              │                │
-              └──────┬───────┘                │
-                     │                        │
-              ┌──────▼──────┐                 │
-              │  log_node   │◄────────────────┘
-              │ (Postgres)  │
-              └──────┬──────┘
-                     │
-              ┌──────▼──────┐
-              │ state_store  │
-              └──────┬──────┘
-                     │
-              ┌──────▼──────┐
-              │     END     │
-              └─────────────┘
+                      ┌────────▼─────────┐
+                      │  reasoning_node   │ ← LLM chain-of-thought (LiteLLM)
+                      │  scoring -10..+10  │   + early-skip kalau chop
+                      └────────┬─────────┘
+                               │
+                      ┌────────▼────────┐
+                      │   risk_gate      │ ← NON-BYPASSABLE, deterministik
+                      │  (conditional)   │
+                      └────────┬────────┘
+                               │
+              ┌────────────────┼────────────────┐
+              │ APPROVE        │ REJECT/HALT     │
+              └───────┬────────┘                 │
+                      │                          │
+              ┌───────▼───────┐                 │
+              │   log_node    │◄────────────────┘
+              │  (Postgres)   │
+              └───────┬───────┘
+                      │
+              ┌───────▼───────┐
+              │  state_store  │  (no-op placeholder)
+              └───────┬───────┘
+                      │
+                  ┌───▼───┐
+                  │  END  │
+                  └───────┘
+
+ ═══════════════ OUTSIDE GRAPH (main.py — setelah graph.ainvoke) ═══════════════
+
+   risk_decision == APPROVE
+              │
+              ▼
+   ┌──────────────────────┐   ┌────────────────────────────┐
+   │  execute_order()     │──▶│  attach_sl_tp()            │
+   │  ccxt.pro market     │   │  • NATIVE Binance algo SL/TP │
+   │  • leverage auto-fit │   │    (/fapi/v1/algoOrder)     │
+   │  • size cap          │   │  • SOFTWARE stop backup     │
+   │  • stale-price guard │   └────────────────────────────┘
+   └──────────────────────┘
+
+ ═══════════════ BACKGROUND TASKS (asyncio.gather — 5 paralel) ═══════════════
+
+  run_ws_client     poll_news     run_agent_loop    monitor_position    run_bot
+  (candle stream)   (RSS feed)    (tiap 300s)       (tiap 20s, SL/TP)   (Telegram cmd)
 ```
 
-**Prinsip desain inti:** LLM (sentiment + reasoning) **tidak pernah memiliki akses langsung ke order executor**. Semua sinyal melewati `risk_gate.py` deterministik yang hanya bisa menyetujui trade yang memenuhi aturan keras (hard-coded constants, bukan dari LLM).
+**Prinsip desain inti:** LLM (sentiment + reasoning) **tidak pernah memiliki akses langsung ke order executor**. Semua sinyal melewati `risk_gate.py` deterministik yang hanya bisa menyetujui trade yang memenuhi aturan keras (hard-coded constants, bukan dari LLM). Eksekusi order terjadi di `main.py` **setelah** graph selesai, bukan di dalam graph node.
 
 ---
 
@@ -96,18 +108,21 @@ Sistem berjalan sebagai **stateful graph 5 lapisan** di mana setiap node adalah 
 | Lapisan | Teknologi | Versi |
 |---|---|---|
 | **Orkestrasi** | LangGraph | 0.2.28+ |
-| **Reasoning LLM** | LiteLLM (multi-provider) | 1.45.0 |
-| **Optimisasi Prompt** | DSPy (terintegrasi via LiteLLM) | 2.5.17 |
+| **Reasoning/Sentiment LLM** | LiteLLM (multi-provider: OpenRouter / NVIDIA NIM) | 1.45.0 |
+| **Model default** | DeepSeek v4 (`deepseek-v4-pro` reasoning, `deepseek-v4-flash` sentiment) | — |
 | **Analisis Teknikal** | pandas-ta + custom S/R detector | 0.4.71b0 |
 | **Data Pasar** | Binance WebSocket via ccxt.pro | 4.3.89 |
-| **Eksekusi Exchange** | ccxt (unified API) | 4.3.89 |
-| **Berita & Sentimen** | CryptoPanic API + RSS → LLM scorer | — |
+| **Eksekusi Exchange** | ccxt.pro + signed REST manual (endpoint Algo) | 4.3.89 |
+| **Berita & Sentimen** | RSS (CoinDesk, CoinTelegraph, Decrypt) → LLM scorer | — |
 | **State / Cache** | Redis (asyncio) | 5.0.8 |
 | **Trade Log** | PostgreSQL (asyncpg) | 0.29.0 |
 | **API Layer** | FastAPI + uvicorn | 0.115.0 |
+| **Bot kontrol** | Telegram long-polling (`getUpdates`) | — |
 | **Metrik** | Prometheus + Grafana | — |
 | **Runtime** | Python 3.12 + asyncio | — |
 | **Container** | Docker Compose | — |
+
+> **Catatan model:** `CLAUDE.md` menyebut `claude-sonnet-4` sebagai backbone (intent desain awal). Implementasi saat ini **provider-agnostic** via LiteLLM dan default-nya DeepSeek v4 di OpenRouter — bisa diganti lewat env (lihat [Konfigurasi](#5-konfigurasi)).
 
 ## 3. Struktur Direktori
 
@@ -116,64 +131,66 @@ crypto-agents/
 │
 ├── agents/                  # LangGraph graph definitions & nodes
 │   ├── graph.py             # StateGraph builder, conditional routing
-│   ├── nodes.py             # Setiap fungsi node (ta, sentiment, reasoning, risk, log)
+│   ├── nodes.py             # Node functions (ta, sentiment, reasoning, risk, log, state_store)
 │   └── state.py             # Dataclasses: AgentState, TradeSignal, RiskDecision, AccountState
 │
-├── api/                     # FastAPI app & notifikasi
-│   ├── main.py              # FastAPI app, kill switch, backtest endpoints
-│   └── telegram.py          # Notifikasi Telegram (trade open/close, error, halt)
+├── api/                     # FastAPI app, notifikasi & bot kontrol
+│   ├── main.py              # FastAPI app, kill switch, macro-flag, backtest endpoints
+│   ├── telegram.py          # Notifikasi Telegram OUTBOUND (trade open/close, error, halt, decision)
+│   └── telegram_bot.py      # Bot kontrol INBOUND: long-poll /commands (/status /positions /check /halt /resume /close)
 │
 ├── backtest/                # Backtesting engine
-│   ├── data_collector.py    # CLI untuk menarik data historis dari exchange
+│   ├── data_collector.py    # CLI menarik data historis dari exchange
 │   ├── results.py           # Kalkulasi performa (return, drawdown, Sharpe)
 │   ├── runner.py            # Backtest runner: replay historis melalui graph
 │   └── source.py            # BacktestDataSource (mimik LiveDataSource)
 │
 ├── engines/                 # Mesin analisis
-│   ├── ta_engine.py         # Technical analysis: EMA cross, S/R detection
-│   ├── sentiment_engine.py  # LLM-based news scoring
+│   ├── ta_engine.py         # Technical analysis: EMA/RSI/MACD/ADX/ATR + ADX-gated vote + S/R
+│   ├── sentiment_engine.py  # LLM-based news scoring (conviction-weighted)
+│   ├── on_demand.py         # Analisa on-demand TERISOLASI untuk /check (TA + sentiment)
 │   └── types.py             # TASignal, SentimentSignal, Bias enum
 │
 ├── execution/               # Eksekusi order & manajemen posisi
-│   ├── order_executor.py    # Market order via ccxt.pro, kill switch poll
-│   └── sl_tp_manager.py     # OCO attach, position monitoring, close detection
+│   ├── order_executor.py    # Market order via ccxt.pro, leverage auto-fit, size cap, kill switch
+│   └── sl_tp_manager.py     # Native algo SL/TP + software-stop backup, position monitor
 │
 ├── ingestion/               # Data ingestion
-│   ├── bootstrap.py         # Pre-load historical OHLCV ke Redis
-│   ├── live_source.py       # LiveDataSource (baca candle dari Redis)
+│   ├── bootstrap.py         # Pre-load + stale-refetch historical OHLCV ke Redis
+│   ├── live_source.py       # LiveDataSource (baca candle/news dari Redis)
 │   ├── news_poller.py       # RSS feed poller (CoinDesk, CoinTelegraph, Decrypt)
 │   ├── types.py             # OHLCV, NewsItem dataclass, DataSource protocol
 │   └── ws_client.py         # Binance WebSocket streaming (1m, 1h)
 │
 ├── llm/                     # LLM client
-│   └── client.py            # LiteLLM wrapper: JSON extraction, retry, model routing
+│   └── client.py            # LiteLLM wrapper: provider routing, JSON extraction, retry
 │
 ├── monitoring/              # Prometheus metrics
 │   └── metrics.py           # Counter, Gauge, Histogram
 │
 ├── risk/                    # Risk gate (NON-BYPASSABLE)
-│   └── risk_gate.py         # Validasi: R:R, drawdown, notional, sizing
+│   └── risk_gate.py         # Validasi: R:R, drawdown, notional, loss-sizing, auto-leverage
+│
+├── scripts/                 # Operational scripts (dijalankan manual via docker exec)
+│   ├── check_positions.py   # Cek balance + posisi + SL/TP + open orders
+│   ├── protect_position.py  # Tulis record posisi ke Redis (aktifkan software stop manual)
+│   └── close_positions.py   # Market-close semua posisi + hapus record Redis
 │
 ├── store/                   # State & persistence
-│   ├── postgres.py          # asyncpg pool, schema (OHLCV, trades, decisions, backtest)
+│   ├── postgres.py          # asyncpg pool, schema (ohlcv, trades, agent_decisions, backtest_results)
 │   └── redis_client.py      # Redis asyncio client singleton
 │
 ├── tests/                   # Unit tests (pytest + pytest-asyncio)
 │   ├── conftest.py          # Helper: make_candles()
-│   ├── agents/
-│   │   └── test_graph.py    # Graph integration test
-│   ├── api/
-│   │   └── test_endpoints.py # FastAPI endpoint tests
-│   ├── backtest/
-│   │   └── test_runner.py   # BacktestDataSource tests
-│   ├── engines/
-│   │   ├── test_ta_engine.py
-│   │   └── test_sentiment_engine.py
-│   └── risk/
-│       └── test_risk_gate.py
+│   ├── agents/test_graph.py
+│   ├── api/test_endpoints.py
+│   ├── backtest/test_runner.py
+│   ├── engines/test_ta_engine.py, test_sentiment_engine.py
+│   └── risk/test_risk_gate.py
 │
+├── docs/                    # Dokumentasi perencanaan (superpowers plans/specs)
 ├── config.py                # Pydantic BaseSettings (.env)
-├── main.py                  # Entry point: asyncio.gather semua service
+├── main.py                  # Entry point: asyncio.gather 5 service
 ├── Dockerfile               # Python 3.12-slim
 ├── docker-compose.yml       # agent, redis, postgres, prometheus, grafana
 ├── docker-compose.override.yml  # Dev override: hot-reload, live-agent
@@ -192,7 +209,7 @@ crypto-agents/
 
 - Python 3.12+
 - Docker & Docker Compose (untuk Redis, PostgreSQL, Prometheus, Grafana)
-- Akun Binance Testnet (untuk development)
+- Akun Binance Futures Testnet (untuk development) — **API key TANPA izin Withdraw**
 
 ### Instalasi Lokal
 
@@ -211,7 +228,7 @@ pip install -r requirements.txt
 
 # 4. Salin .env.example ke .env dan isi konfigurasi
 cp .env.example .env
-# Edit .env: isi API key Binance Testnet, LLM API key, dll.
+# Edit .env: isi API key Binance Testnet, LLM API key, Telegram (opsional), dll.
 
 # 5. Jalankan infrastruktur (Redis + PostgreSQL)
 docker compose up -d redis postgres
@@ -229,93 +246,132 @@ uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 # Build & jalankan semua service
 docker compose up -d
 
-# Lihat log agent
-docker compose logs -f agent
+# Lihat log live-agent (agent loop)
+docker compose logs -f live-agent
 
 # Service yang berjalan:
 # - agent        (FastAPI)     → http://localhost:8000
+# - live-agent   (main.py loop) — hanya di dev (docker-compose.override.yml)
 # - redis        (Redis)       → localhost:6379
 # - postgres     (PostgreSQL)  → localhost:5432
 # - prometheus   (Metrics)     → http://localhost:9090
 # - grafana      (Dashboard)   → http://localhost:3000
 ```
 
+> **Dual-service architecture** (`docker-compose.override.yml`): Di development ada 2 service agent:
+> - `agent` — FastAPI server (API endpoints, webhooks, metrics)
+> - `live-agent` — `python main.py` (agent loop, WebSocket, polling, Telegram bot)
+>
+> Pemisahan ini menjaga API tetap responsif saat agent sibuk memproses data.
+
 ## 5. Konfigurasi
 
-Semua konfigurasi via file `.env` (atau environment variables), divalidasi oleh `config.py` menggunakan Pydantic `BaseSettings`.
+Semua konfigurasi via file `.env` (atau environment variables), divalidasi oleh `config.py` menggunakan Pydantic `BaseSettings` (`extra="ignore"`).
 
 ### Variabel Environment
 
 | Variabel | Wajib | Default | Deskripsi |
 |---|---|---|---|
-| `EXCHANGE` | Ya | `binance` | Exchange ID (ccxt format) |
-| `EXCHANGE_TESTNET` | Ya | `true` | Gunakan sandbox/testnet |
-| `EXCHANGE_API_KEY` | Ya | — | API key exchange |
+| `EXCHANGE` | Tidak | `binance` | Exchange ID (ccxt format) |
+| `EXCHANGE_TESTNET` | Tidak | `true` | Gunakan sandbox/testnet |
+| `EXCHANGE_API_KEY` | Ya | — | API key exchange (**TANPA Withdraw**) |
 | `EXCHANGE_API_SECRET` | Ya | — | API secret exchange |
-| `TRADING_SYMBOL` | Ya | `BTCUSDT` | Pair yang di-trade |
-| `LLM_API_KEY` | Ya | — | API key untuk LiteLLM |
-| `LLM_MODEL` | Tidak | `claude-sonnet-4-20250514` | Model default |
-| `SENTIMENT_LLM_MODEL` | Tidak | — | Model untuk sentiment (fallback ke LLM_MODEL) |
-| `REASONING_LLM_MODEL` | Tidak | — | Model untuk reasoning (fallback ke LLM_MODEL) |
-| `MIN_SIGNAL_CONFIDENCE` | Tidak | `0.75` | Threshold confidence minimum |
-| `REDIS_URL` | Ya | `redis://redis:6379` | Redis connection string |
-| `DATABASE_URL` | Ya | `postgresql://trader:trader@postgres:5432/trading` | PostgreSQL connection string |
-| `TELEGRAM_BOT_TOKEN` | Tidak | — | Bot token Telegram (opsional) |
-| `TELEGRAM_CHAT_ID` | Tidak | — | Chat ID Telegram (opsional) |
-| `API_SECRET_KEY` | Ya | `dev_secret` | Secret key untuk API auth |
+| `TRADING_SYMBOL` | Tidak | `BTCUSDT` | Pair yang di-trade (deployment live memakai `HYPEUSDT`) |
+| `LLM_PROVIDER` | Tidak | `openrouter` | `openrouter` \| `nvidia` |
+| `LLM_API_KEY` | Ya* | — | API key OpenRouter (*wajib jika provider=openrouter) |
+| `REASONING_LLM_MODEL` | Tidak | `openrouter/deepseek/deepseek-v4-pro` | Model reasoning (OpenRouter) |
+| `SENTIMENT_LLM_MODEL` | Tidak | `openrouter/deepseek/deepseek-v4-flash` | Model sentiment (OpenRouter) |
+| `NVIDIA_API_KEY` | Ya* | — | API key NVIDIA NIM (*wajib jika provider=nvidia) |
+| `NVIDIA_BASE_URL` | Tidak | `https://integrate.api.nvidia.com/v1` | Endpoint NVIDIA NIM |
+| `NVIDIA_REASONING_MODEL` | Tidak | `deepseek-ai/deepseek-v4-pro` | Model reasoning (NVIDIA) |
+| `NVIDIA_SENTIMENT_MODEL` | Tidak | `deepseek-ai/deepseek-v4-pro` | Model sentiment (NVIDIA) |
+| `MIN_SIGNAL_CONFIDENCE` | Tidak | `0.60` | Threshold confidence minimum (di bawah ini → HOLD) |
+| `REDIS_URL` | Tidak | `redis://localhost:6379` | Redis connection (Docker: `redis://redis:6379`) |
+| `DATABASE_URL` | Tidak | `postgresql://trader:trader@localhost:5432/trading` | PostgreSQL connection |
+| `TELEGRAM_BOT_TOKEN` | Tidak | — | Bot token Telegram (notif + bot kontrol) |
+| `TELEGRAM_CHAT_ID` | Tidak | — | Chat ID terotorisasi (satu-satunya yg boleh kirim command) |
+| `API_SECRET_KEY` | Tidak | `dev_secret` | Bearer token untuk API auth |
 | `API_PORT` | Tidak | `8000` | Port FastAPI |
 | `NEWS_POLL_INTERVAL_SECONDS` | Tidak | `300` | Interval polling berita (detik) |
-| `CRYPTOPANIC_API_KEY` | Tidak | `free` | API key CryptoPanic |
+| `FUTURES_LEVERAGE` | Tidak | `3` | Leverage diminta (di-auto-fit oleh risk gate/executor) |
+| `FUTURES_MARGIN_MODE` | Tidak | `isolated` | `isolated` \| `cross` |
 
-### Model Routing
+### Model Routing (`llm/client.py`)
 
-LLM client mendukung **role-based model routing**:
-- `role="reasoning"` → menggunakan `REASONING_LLM_MODEL` → fallback ke `LLM_MODEL`
-- `role="sentiment"` → menggunakan `SENTIMENT_LLM_MODEL` → fallback ke `LLM_MODEL`
+LLM client mendukung **provider switch + role-based routing** (`_resolve`):
 
-Ini memungkinkan penggunaan model berbeda (misal: model murah untuk sentiment, model mahal untuk reasoning).
+- `LLM_PROVIDER=openrouter` → pakai `REASONING_LLM_MODEL` / `SENTIMENT_LLM_MODEL` dengan `LLM_API_KEY`.
+- `LLM_PROVIDER=nvidia` → pakai `NVIDIA_*_MODEL` via OpenAI-compatible SDK (`api_base=NVIDIA_BASE_URL`), `num_retries=0` (cegah retry bertumpuk dengan retry loop kita), dan `extra_body.chat_template_kwargs.thinking=False` (matikan extended-thinking DeepSeek agar output JSON bersih).
+- `role="reasoning"` → model reasoning; `role="sentiment"` → model sentiment.
+- Argumen `model=` / `api_key=` pada `complete()` bisa override semuanya (dipakai test).
+
+Ini memungkinkan model berbeda untuk sentiment vs reasoning dan ganti provider tanpa ubah kode.
 
 ---
 
-## 6. LangGraph Pipeline
+## 6. LangGraph Pipeline & Agent Loop
 
 ### Graph Definition (`agents/graph.py`)
 
-Graf didefinisikan sebagai `StateGraph[AgentState]` dengan node-node berikut:
+Graf didefinisikan sebagai `StateGraph(AgentState)`:
 
 | Node | Fungsi | Input | Output |
 |---|---|---|---|
 | `ta_node` | Hitung sinyal teknikal | `candles_1h` | `ta_signal` |
 | `sentiment_node` | Hitung sinyal sentimen | `news`, `macro_flag` | `sentiment_signal`, `macro_flag` |
-| `reasoning_node` | Gabungkan sinyal + LLM reasoning | `ta_signal`, `sentiment_signal`, `account` | `trade_signal` |
+| `reasoning_node` | Gabungkan sinyal + LLM reasoning | `ta_signal`, `sentiment_signal`, `account`, `funding_rate`, `open_interest` | `trade_signal` |
 | `risk_gate_node` | Validasi risiko | `trade_signal`, `account` | `risk_decision` |
 | `log_node` | Log ke PostgreSQL | Semua state | — |
-| `state_store_node` | Simpan state ke Redis | Semua state | — |
+| `state_store_node` | Placeholder (no-op) | Semua state | — |
+
+Edge: `START → {ta, sentiment}` (paralel) `→ reasoning → risk_gate → log → state_store → END`.
 
 ### Routing Logic
 
 ```python
 def _route_risk(state: AgentState) -> str:
-    if state.risk_decision.status == RiskDecisionStatus.APPROVE:
-        return "executor"    # → log_node (sebenarnya dirutekan ke log setelah approve)
-    return "log"             # → log_node (reject/halt langsung di-log)
+    if state.risk_decision and state.risk_decision.status == RiskDecisionStatus.APPROVE:
+        return "executor"
+    return "log"
 ```
 
-> **Catatan:** Dalam implementasi saat ini, routing `"executor"` dan `"log"` sama-sama menuju `log_node`. Eksekusi order sebenarnya terjadi di `main.py` loop setelah `graph.ainvoke()` selesai, bukan di dalam graph. Ini adalah desain yang memisahkan tanggung jawab: graph = decision engine, main loop = execution.
+> **Catatan:** Conditional edge memetakan **`"executor"` dan `"log"` sama-sama ke `log_node`** (`{"executor": "log", "log": "log"}`). Eksekusi order sebenarnya terjadi di `main.py` setelah `graph.ainvoke()` selesai, **bukan** di dalam graph. Desain ini memisahkan tanggung jawab: graph = decision engine, main loop = execution.
 
-### Agent Loop (`main.py`)
+### Agent Loop (`main.py` → `run_agent_loop`)
 
-Loop utama berjalan setiap `TICK_INTERVAL` (60 detik):
+Loop berjalan setiap `TICK_INTERVAL = 300` detik (5 menit; candle 1h tidak berubah signifikan per-menit). `await asyncio.sleep(300)` berada **di awal** loop — jadi setelah sebuah posisi ditutup, analisa berikutnya menunggu tick 5-menit berikutnya (bukan event-driven).
 
-1. Ambil candle 1h terbaru dari LiveDataSource (min 210 candle)
-2. Ambil news dari antrian
-3. Ambil macro_flag dari Redis
-4. Fetch account state dari exchange
-5. Buat `AgentState`
-6. Jalankan `graph.ainvoke(state)` — measure latency via Prometheus
-7. Jika `risk_decision == APPROVE` → `execute_order()` → `attach_oco()`
-8. Jika `risk_decision == HALT` → notifikasi Telegram
-9. Update metrik Prometheus
+Per siklus:
+
+1. Ambil candle 1h dari `LiveDataSource` (Redis). **Skip senyap** jika `< 210` candle.
+2. **Skip + warning** jika candle 1h terakhir basi (`open_time > 3 jam` lalu) — feed WS mungkin putus; mencegah TA menganalisa harga lama.
+3. Drain semua news dari `asyncio.Queue`.
+4. Ambil `macro_flag` dari Redis (`agent:macro_flag`, default `NORMAL`).
+5. Fetch account state via `fetch_account_state()` — **skip + warning** jika gagal.
+6. Cek posisi terbuka via Redis (`position:{symbol}`) → set `account.open_positions = 1`.
+7. Fetch `funding_rate` + `open_interest` via `fetch_market_context()` (gagal → 0.0), hitung `oi_change_pct` vs `market:prev_oi`.
+8. Bangun `AgentState`, jalankan `graph.ainvoke(state)` (latency diukur Prometheus).
+9. Parse hasil (handle dict vs dataclass LangGraph 0.2.x), log `cycle: action=… confidence=… risk=… | ta_bias=… sentiment=…`.
+10. Kirim `notify_decision()` jika ada trade_signal + risk_decision (HOLD+non-APPROVE → silent).
+11. **APPROVE:** `execute_order()` → jika fill berhasil `attach_sl_tp()` → `notify_trade_opened()`.
+12. **HALT:** `notify_halt()`. **REJECT:** increment `risk_rejections_total`.
+13. Update `equity_usdt` Gauge.
+
+### Concurrency Model
+
+`main()` menjalankan **5 service** konkuren via `asyncio.gather`:
+
+```python
+await asyncio.gather(
+    run_ws_client(...),      # WebSocket streaming candle (1m, 1h)
+    poll_news(...),          # RSS polling tiap NEWS_POLL_INTERVAL_SECONDS
+    run_agent_loop(...),     # Loop utama (tiap 300 detik)
+    monitor_position(...),   # Poll posisi tiap 20 detik (software SL/TP + close detection)
+    run_bot(),               # Telegram command bot (long-poll getUpdates)
+)
+```
+
+Sebelum loop dimulai, `main()` menjalankan `create_tables()`, `bootstrap_ohlcv(symbol, ["1h","1m"], limit=250)`, lalu `notify_restart()`. `news_queue` menjembatani `poll_news → run_agent_loop`; candle & posisi dijembatani via Redis.
 
 ---
 
@@ -325,23 +381,26 @@ Loop utama berjalan setiap `TICK_INTERVAL` (60 detik):
 
 #### `agents/state.py`
 
-**Dataclasses utama:**
-
 ```python
 @dataclass
 class TradeSignal:
-    action: str        # "LONG" | "SHORT" | "HOLD"
-    entry: float
-    stop_loss: float
-    take_profit: float
-    confidence: float  # 0.0 - 1.0
-    reasoning: str
+    action: str  # "LONG" | "SHORT" | "HOLD"
+    entry: float = 0.0
+    stop_loss: float = 0.0
+    take_profit: float = 0.0
+    confidence: float = 0.0
+    reasoning: str = ""
+
+class RiskDecisionStatus:           # APPROVE / REJECT / HALT
+    ...
 
 @dataclass
 class RiskDecision:
-    status: str        # "APPROVE" | "REJECT" | "HALT"
+    status: str
     reason: str
-    position_size: float
+    position_size: float = 0.0
+    leverage: int = 1               # leverage auto-safe dari risk gate
+    # classmethods: approve(position_size, leverage), reject(reason), halt(reason)
 
 @dataclass
 class AccountState:
@@ -354,406 +413,347 @@ class AccountState:
 @dataclass
 class AgentState:
     symbol: str
-    candles_1m: list[OHLCV]
-    candles_1h: list[OHLCV]
+    candles_1m / candles_1h: list[OHLCV]
     news: list[NewsItem]
-    ta_signal: TASignal | None
-    sentiment_signal: SentimentSignal | None
-    trade_signal: TradeSignal | None
-    risk_decision: RiskDecision | None
-    account: AccountState | None
-    macro_flag: str            # "NORMAL" | "HIGH_RISK"
-    run_mode: str              # "live" | "backtest"
+    ta_signal / sentiment_signal / trade_signal / risk_decision / account: ... | None
+    macro_flag: str = "NORMAL"      # "NORMAL" | "HIGH_RISK"
+    funding_rate: float = 0.0       # funding rate perp, 0.0001 = 0.01%/interval
+    open_interest: float = 0.0      # open interest saat ini
+    oi_change_pct: float = 0.0      # % perubahan OI vs siklus sebelumnya
+    run_mode: str = "live"          # "live" | "backtest"
 ```
 
 #### `agents/nodes.py`
 
-**`ta_node`** — Memanggil `compute_ta_signal(candles_1h)` jika tersedia >= 210 candle.
+**`ta_node`** — `compute_ta_signal(candles_1h)` jika tersedia ≥ 210 candle.
 
-**`sentiment_node`** — Memanggil `compute_sentiment_signal(news, macro_flag)` secara paralel, lalu update `macro_flag` berdasarkan skor sentimen.
+**`sentiment_node`** — `compute_sentiment_signal(news, macro_flag)`, lalu `update_macro_flag()`.
 
-**`reasoning_node`** — Node paling kompleks:
-1. Jika TA atau sentiment signal tidak ada → `HOLD`
-2. Hitung konteks: trend (SMA5 vs SMA20), 24h range, daily drawdown
-3. Buat prompt LLM yang mencakup:
-   - Market context (price, range, trend)
-   - TA signal (bias, entry, SL, TP)
-   - Sentiment & risk context
-   - Decision rules (5 aturan keras)
-4. Panggil LLM via `complete()` dengan response format structur
-5. Jika confidence < `MIN_SIGNAL_CONFIDENCE` → override ke `HOLD`
+**`reasoning_node`** — node paling kompleks:
+1. TA/sentiment signal tidak ada → `HOLD` ("insufficient data").
+2. **Early-skip LLM** (hemat biaya): jika `ta_signal.bias == NEUTRAL` **dan** `abs(sentiment) < 0.4` → langsung `HOLD` (confidence 0.20) **tanpa memanggil LLM** (pasar sideways tidak actionable).
+3. Hitung konteks: trend (SMA5 vs SMA20), 24h range, `pct_from_sma20`, ATR-sized order levels (RR 2.1) untuk LONG & SHORT.
+4. Susun prompt **scoring framework −10..+10**: empat komponen — **A) Trend** (EMA200/EMA9-21/ADX), **B) Momentum** (MACD_hist + RSI, exhaustion handling), **C) Sentiment** (`round(sentiment*2)`), **D) Positioning** (OI + funding). NET ≥ +4 → LONG, ≤ −4 → SHORT, selain itu HOLD. Ada **risk overrides** (HIGH_RISK butuh NET≥+5 untuk LONG; Daily PnL ≤ −3% butuh |NET|≥6).
+5. Panggil LLM via `complete(..., role="reasoning")` dengan response dataclass.
+6. Jika `confidence < MIN_SIGNAL_CONFIDENCE` → override ke `HOLD`. LLM error → fallback `HOLD`.
 
-**`risk_gate_node`** — Delegasi ke `risk_gate.validate()`.
+**`risk_gate_node`** — delegasi ke `risk_gate.validate()`.
 
-**`log_node`** — Insert ke tabel `agent_decisions` di PostgreSQL.
+**`log_node`** — insert ke tabel `agent_decisions`.
 
 ### 7.2 Engines — TA & Sentiment
 
-#### `engines/ta_engine.py`
+#### `engines/ta_engine.py` (`compute_ta_signal`)
 
-**Technical Analysis Engine** menggunakan `pandas-ta`:
+Butuh ≥ 210 candle (untuk EMA-200). Indikator via `pandas-ta`:
 
-- **EMA(9), EMA(21), EMA(200)** — dihitung dari dataframe OHLCV
-- **Support/Resistance Detection** — rolling window max/min 20 periode
-- **Logika sinyal:**
-  - **BULLISH** jika: `price > EMA200`, `EMA9 > EMA21`, price dekat support (< 2%)
-  - **BEARISH** jika: `price < EMA200`, `EMA9 < EMA21`, price dekat resistance (< 2%)
-  - **NEUTRAL** jika tidak keduanya
-- **Entry/SL/TP:**
-  - BULLISH: entry = price, SL = support * 0.995, TP = entry + (entry - SL) * 2.1
-  - BEARISH: entry = price, SL = resistance * 1.005, TP = entry - (SL - entry) * 2.1
-  - NEUTRAL: entry = price, SL/TP based on S/R
+- **EMA(9/21/200)**, **RSI(14)**, **ATR(14)**, **MACD(12,26,9)**, **ADX(14)**, **volume SMA(20)** → `volume_ratio`.
+- Pemilihan kolom robust terhadap suffix versi pandas-ta (`_pick` cari substring) + guard NaN (`_last`).
+- **Support/Resistance**: rolling window 20, support/resistance terdekat di bawah/atas harga (trailing, tanpa lookahead).
 
-#### `engines/sentiment_engine.py`
+**Logika bias (directional vote + ADX gate):**
+- Vote dari 4 kondisi: `price > EMA200`, `EMA9 > EMA21`, `MACD_hist > 0`, `RSI ≥ 50`.
+- `trending = ADX ≥ 20` (di bawah = chop).
+- `bull ≥ 3 & trending` → **BULLISH**; `bear ≥ 3 & trending` → **BEARISH**; selain itu **NEUTRAL**.
+- RSI ekstrem **sengaja tidak** jadi veto — exhaustion ditangani layer reasoning.
 
-**Sentiment Engine** menggunakan LLM untuk memberi skor berita:
+**Level order (ATR-sized, RR ~2.1):** `risk = max(ATR*1.5, price*0.005)`. BEARISH → SL di atas, TP di bawah; BULLISH/NEUTRAL → long-oriented default.
 
-- Untuk setiap item berita: LLM diminta mengembalikan `{score: -1..1, relevance: 0..1}`
-- Agregasi: **weighted average** berdasarkan relevance
-- Maksimal 20 item berita per siklus
-- Jika `macro_flag == "HIGH_RISK"` → force score = 0.0 (ignore sentiment)
-- **Macro flag update:**
-  - `sentiment_score < -0.7` → `HIGH_RISK`
-  - `sentiment_score > -0.3` → `NORMAL`
-  - Di antara -0.7 dan -0.3 → pertahankan flag saat ini
+`TASignal` membawa: bias, entry/SL/TP, support/resistance, ema9/21/200, rsi, macd/macd_signal/macd_hist, atr, adx, volume_ratio.
+
+#### `engines/sentiment_engine.py` (`compute_sentiment_signal`)
+
+Skor berita per item via LLM (`role="sentiment"`), dikalibrasi khusus **HYPE / Hyperliquid** (high-beta, ikut macro BTC/ETH):
+
+- Tiap item → `{score: -1..1, relevance: 0..1}`. Maks `MAX_NEWS_ITEMS = 20`.
+- Buang item dengan `relevance < MIN_RELEVANCE (0.3)`.
+- **Conviction weight** = `relevance * (0.5 + abs(score))` → satu headline tajam tidak dirata-rata habis oleh banyak yang lukewarm.
+- Agregasi: `0.7 * weighted_avg + 0.3 * strongest_catalyst`, di-clamp ke [−1, 1].
+- `SentimentSignal` hanya menyimpan `score` + `item_count`.
+
+**Macro flag (`update_macro_flag`):**
+- `score < -0.85` → `HIGH_RISK` (hanya read bearish ekstrem yang flip).
+- `score > -0.3` → `NORMAL`. Di antaranya → pertahankan flag saat ini.
 
 ### 7.3 Risk Gate
 
-**File:** `risk/risk_gate.py` — **NON-BYPASSABLE**, deterministik, hard-coded constants.
+**File:** `risk/risk_gate.py` — **NON-BYPASSABLE**, deterministik, hard-coded constants (bukan dari LLM).
 
 #### Konstanta
 
 | Konstanta | Nilai | Deskripsi |
 |---|---|---|
-| `MAX_RISK_PER_TRADE` | `0.01` (1%) | Risiko maks per trade dari equity |
-| `MIN_RISK_REWARD` | `2.0` | Minimal risk-reward ratio (TP ≥ 2× SL) |
-| `MAX_DAILY_DRAWDOWN` | `0.05` (5%) | Circuit-breaker drawdown harian |
-| `MIN_NOTIONAL_BUFFER` | `1.20` | Order harus 20% di atas minimum exchange |
+| `MAX_LOSS_PER_TRADE` | `0.10` (10%) | Maks rugi per trade dari equity (sizing berbasis loss) |
+| `MIN_RISK_REWARD` | `2.0` | TP harus ≥ 2× jarak SL |
+| `MAX_DAILY_DRAWDOWN` | `0.20` (20%) | Circuit-breaker → HALT (~2 trade rugi @10%) |
+| `MIN_NOTIONAL_BUFFER` | `1.05` | Order harus ≥ 5% di atas minimum exchange |
 | `MAX_OPEN_POSITIONS` | `1` | Satu posisi terbuka maksimal |
+| `LIQ_BUFFER` | `2.0` | Likuidasi minimal 2× jarak SL dari entry |
+| `MAX_LEVERAGE` | `10` | Plafon leverage |
 
-#### Alur Validasi
+> **Konteks akun mikro:** loss 10%/trade & DD harian 20% sengaja agresif untuk modal kecil agar notional bisa lolos minimum exchange. Sesuaikan untuk modal lebih besar.
 
-1. **HOLD check** → reject jika action = HOLD
-2. **Daily drawdown** → HALT jika `daily_pnl_pct <= -5%`
-3. **Max open positions** → reject jika sudah ada posisi
-4. **Stop loss defined** → reject jika SL = 0
-5. **Stop distance** → reject jika entry = SL
-6. **Risk:Reward** → reject jika TP/SL < 2.0
-7. **Position sizing** → `size = (equity * 0.01) / stop_distance`
-8. **Available balance cap** → size dibatasi 95% available balance
-9. **Notional minimum** → reject jika `size * entry < exchange_min * 1.2`
-10. **Fee check** → reject jika estimasi fee > 10% equity
+#### Alur Validasi (`validate`)
 
-Semua trade yang lolos akan mendapat `RiskDecision.approve(position_size=...)`.
+1. **HOLD** → reject.
+2. **Daily drawdown** → HALT jika `daily_pnl_pct ≤ -20%`.
+3. **Max open positions** → reject jika sudah ada posisi.
+4. **Stop loss defined** → reject jika SL = 0; **entry > 0**; **stop_distance ≠ 0**.
+5. **Risk:Reward** → reject jika `reward/stop_distance < 2.0`.
+6. **Loss-oriented sizing**: `max_loss_usd = equity * 0.10`; `position_size = max_loss_usd / stop_distance`; `notional = position_size * entry`.
+7. **Auto-safe leverage**: `safe_leverage = 1 / (LIQ_BUFFER * stop_pct)`; `leverage = max(1, int(min(safe_leverage, MAX_LEVERAGE)))`; `margin = notional / leverage`. → SL pasti kena sebelum likuidasi.
+8. **Notional minimum** → reject jika `notional < exchange_min * 1.05`.
+9. **Margin + fee check**: `required = margin + notional*0.002 (taker 0.04%×2)`; reject jika `required > available * 0.90`.
+
+Lolos → `RiskDecision.approve(position_size, leverage)`.
 
 ### 7.4 Execution — Order Executor & SL/TP Manager
 
 #### `execution/order_executor.py`
 
-- Menggunakan **ccxt.pro** (async WebSocket-ready)
-- Singleton exchange instance dengan sandbox mode untuk testnet
-- **Kill switch poll** — cek Redis key `agent:kill_switch` sebelum setiap order
-- **Market order** dengan retry (3 percobaan, exponential backoff)
-- Poll status order hingga 10 detik sampai `closed`
-- `fetch_account_state()` — ambil balance USDT dari exchange
+- **ccxt.pro** singleton (`get_exchange()`), `defaultType=future`, sandbox mode untuk testnet, `load_markets()` + `set_margin_mode()`.
+- **Kill switch** — `is_halted()` cek Redis `agent:kill_switch` sebelum order.
+- **`execute_order(signal, position_size, leverage)`**:
+  1. **Stale-price guard** (`MAX_ENTRY_DEVIATION = 0.03`): batal jika `signal.entry` melenceng > 3% dari harga live (candle stale).
+  2. **`_apply_leverage()`** — set leverage seandal mungkin (`requested → max_symbol → 5 → 3 → 1`) dan **kembalikan leverage yang BENAR-BENAR aktif** (Binance kadang menolak plafon simbol, mis. HYPE maks 5x). Mencegah `-2019 insufficient margin`.
+  3. **Size cap** — batasi `position_size` ke `free * 0.90 (MARGIN_BUFFER) * actual_leverage / entry`. Capping hanya mengecilkan → max-loss tetap ≤ target.
+  4. Market order (`reduceOnly=False`) dengan retry 3× (exponential backoff), poll status hingga `closed` (10 detik).
+- **`fetch_account_state()`** — balance USDT + jumlah posisi terbuka + `exchange_min_notional`.
+- **`fetch_market_context()`** — funding rate + open interest (gagal → 0.0, tidak pernah memblok siklus).
+- **`close_all_positions()`** — market-close (reduceOnly) semua posisi + hapus Redis key. Dipakai `/close` & script.
 
 #### `execution/sl_tp_manager.py`
 
-- **`attach_oco()`** — Setelah posisi terbuka:
-  1. Simpan posisi ke Redis (`position:{symbol}`)
-  2. Kirim **OCO order** (One-Cancels-Other): take profit limit + stop loss
-- **`monitor_position()`** — Background task:
-  1. Poll Redis setiap 30 detik
-  2. Cek open orders di exchange
-  3. Jika tidak ada open orders → posisi ditutup (SL/TP ter-eksekusi oleh OCO)
-  4. Catat trade ke PostgreSQL via `_record_closed_trade()`
-  5. Panggil callback `on_close_callback` → notifikasi Telegram
+**SL/TP NATIVE di Binance (utama) + software stop (backup).**
+
+> **Latar:** Sejak **2025-12-09** Binance memindah conditional order (STOP_MARKET/TAKE_PROFIT_MARKET) ke **endpoint Algo baru** `POST /fapi/v1/algoOrder` (`algoType=CONDITIONAL`); endpoint `/fapi/v1/order` lama menolak dengan **-4120**. ccxt 4.3.89 belum punya endpoint ini → dipanggil **manual via signed REST** (HMAC-SHA256, header `X-MBX-APIKEY`).
+
+- **`_signed_request(method, path, params)`** — signed Binance Futures REST (recvWindow + timestamp + signature) via `httpx`. Base live `fapi.binance.com`, test `testnet.binancefuture.com`.
+- **`_algo_conditional_order(...)`** — bangun param algo (`triggerPrice`, `workingType=MARK_PRICE`, `closePosition` atau `quantity+reduceOnly`) → POST `/fapi/v1/algoOrder`.
+- **`_place_protective_leg(...)`** — pasang satu leg (STOP_MARKET / TAKE_PROFIT_MARKET): coba **endpoint Algo baru** (closePosition lalu reduceOnly), lalu **fallback ccxt lama** untuk akun belum-migrasi. Return `True` jika salah satu sukses.
+- **`attach_sl_tp(signal, filled_size, entry_price)`**:
+  1. **Anchor SL/TP ke harga FILL** (pakai `sl_frac`/`tp_frac` dari signal), bukan `signal.entry` — cegah trigger instan akibat slippage/candle stale.
+  2. Pasang leg SL & TP. `native_protected = sl_ok and tp_ok` (berdasarkan **keberhasilan POST 200**, bukan verify-count — algo order baru tidak selalu muncul di `fetch_open_orders` lama).
+  3. Tulis record ke Redis `position:{symbol}` (termasuk field `native_protected`).
+- **`monitor_position(on_close_callback)`** — poll tiap `POLL_INTERVAL = 20` detik:
+  1. `fetch_positions` → `is_open`. Jika **tidak terbuka** → `_finalize_close()` (cancel orders + `_cancel_algo_orders` + record trade + hapus Redis + callback).
+  2. Jika `native_protected` → **`pass`** (biar Binance eksekusi di MARK_PRICE; jangan software-close di harga `last` supaya tidak ke-trigger wick lebih awal).
+  3. Selain itu → **software stop**: jika `_breached()` (harga tembus SL/TP) → `_market_close()` (reduceOnly) lalu finalize.
+- **`_cancel_algo_orders()`** — GET `/fapi/v1/openAlgoOrders` lalu DELETE per `algoId` (bersihkan leg pasangan yang tersisa; `cancel_all_orders` lama tidak menyentuh algo order).
+- **`_record_closed_trade()`** — hitung PnL, insert ke tabel `trades`.
 
 ### 7.5 Ingestion — WebSocket, News Poller, Data Source
 
 #### `ingestion/ws_client.py`
-
-- **Binance WebSocket** via `ccxt.pro.watch_ohlcv()`
-- Subscribe ke **2 timeframe**: `1m` dan `1h`
-- Menyimpan candle yang **sudah tertutup** (candles[-2]) ke Redis
-- Rolling window: maks 500 candle per key (`ltrim`)
-- Auto-reconnect dengan delay 5 detik
+- Binance WebSocket via `ccxt.pro.watch_ohlcv()`, subscribe **1m** dan **1h**.
+- Simpan candle **yang sudah tertutup** ke Redis, rolling window (`ltrim`, maks ~500). Auto-reconnect 5 detik.
 
 #### `ingestion/news_poller.py`
-
-- Poll 3 RSS feed setiap `NEWS_POLL_INTERVAL_SECONDS` (default 300 detik):
-  - CoinDesk RSS
-  - CoinTelegraph RSS
-  - Decrypt RSS
-- Parse XML → `NewsItem` dataclass
-- **Deduplication** via Redis (key `news:seen:{md5(guid)}`, TTL 24 jam)
-- Item baru dimasukkan ke `asyncio.Queue` untuk diproses agent
+- Poll 3 RSS feed tiap `NEWS_POLL_INTERVAL_SECONDS`: CoinDesk, CoinTelegraph, Decrypt.
+- Parse XML → `NewsItem`; **dedup** via Redis (`news:seen:{id}`, TTL 24 jam); item baru → `asyncio.Queue`.
 
 #### `ingestion/bootstrap.py`
-
-- **Pre-load historical OHLCV** dari exchange ke Redis saat startup
-- Memastikan agent punya data cukup (250+ candle) untuk kalkulasi EMA-200
-- Hanya fetch jika jumlah candle di Redis kurang dari limit
+- Pre-load OHLCV historis ke Redis saat startup (≥ 250 candle untuk EMA-200).
+- **Stale-refetch**: `_is_stale()` cek candle terbaru > 3× timeframe → refetch (mencegah agent mulai dengan data basi setelah downtime).
 
 #### `ingestion/live_source.py`
+- `get_candles()` — N candle terakhir dari Redis list (`ohlcv:{symbol}:{timeframe}`). `get_news()` — 20 news terakhir (`news:queue:{symbol}`).
 
-- `LiveDataSource.get_candles()` — baca N candle terakhir dari Redis list
-- `LiveDataSource.get_news()` — baca 20 news item terakhir dari Redis
+> **Catatan:** Di `main.py`, news dibaca langsung dari `asyncio.Queue` (bukan `get_news()`). `LiveDataSource` terutama dipakai backtest untuk konsistensi interface lewat `DataSource` protocol.
 
 #### `ingestion/types.py`
-
-```python
-@dataclass
-class OHLCV:
-    symbol, timeframe, open_time, open, high, low, close, volume
-
-@dataclass
-class NewsItem:
-    id, title, url, published_at, currencies
-
-class DataSource(Protocol):
-    async def get_candles(symbol, timeframe, limit) -> list[OHLCV]
-    async def get_news(symbol) -> list[NewsItem]
-```
-
-Protocol `DataSource` memungkinkan polimorfisme antara `LiveDataSource` dan `BacktestDataSource`.
+- `OHLCV`, `NewsItem` dataclass + `DataSource` Protocol (polimorfisme Live vs Backtest).
 
 ### 7.6 LLM Client
 
-**File:** `llm/client.py`
+**File:** `llm/client.py` — wrapper LiteLLM robust:
 
-Wrapper robust untuk LiteLLM dengan fitur:
+- **Provider routing** (`_resolve`) — OpenRouter vs NVIDIA NIM (lihat [Model Routing](#model-routing-llmclientpy)).
+- **JSON extraction** (`_extract_json`) — 4 strategi berurutan: (1) code block ```json```, (2) JSON object terdalam (`_find_json_objects`, brace-matching string-aware), (3) repair JSON terpotong (`_close_truncated`), (4) `json.loads` langsung.
+- **Strip** tag `<think>`/`<thinking>` (reasoning models).
+- **Structured output** — dataclass jadi schema, prompt minta JSON sesuai keys+types, `response_format={"type":"json_object"}` (di-drop otomatis untuk model tak support via `litellm.drop_params=True`).
+- **Empty-content fallback** — pakai `reasoning_content` jika `content` kosong.
+- **Retry** — `_MAX_ATTEMPTS = 3` dengan exponential backoff (2s, 4s) untuk empty/parse/API error.
+- **Timeout** — `_REQUEST_TIMEOUT = 90` detik; `max_tokens = 2048`.
 
-- **Role-based model routing** — model berbeda untuk reasoning vs sentiment
-- **JSON extraction** — 3 fallback strategy:
-  1. Cari JSON di dalam code blocks `` ```json ``` ``
-  2. Parse JSON objects paling dalam dari teks (`_find_json_objects`)
-  3. Repair JSON terpotong (`_close_truncated`)
-- **Stripping** — hapus `<think>` / `<thinking>` tags (untuk reasoning models)
-- **Retry** — 3 percobaan dengan exponential backoff (2s, 4s)
-- **Structured output** — gunakan dataclass sebagai schema → LLM diminta return JSON sesuai schema
-- **Timeout** — 60 detik per request
-
-### 7.7 API Layer — FastAPI, Telegram, Kill Switch
+### 7.7 API Layer — FastAPI, Telegram Notif, Telegram Bot, Kill Switch
 
 #### `api/main.py`
+FastAPI app, lifespan (`create_tables` → cleanup), auth **HTTP Bearer** vs `API_SECRET_KEY`, mount `/metrics`. Endpoint → [Bagian 9](#9-api-endpoints).
 
-FastAPI app dengan lifespan manajemen (create tables → cleanup).
-
-**Authentication:** HTTP Bearer token, divalidasi terhadap `API_SECRET_KEY`.
-
-**Endpoints:** Lihat [Bagian 8 — API Endpoints](#8-api-endpoints).
-
-#### `api/telegram.py`
-
-Notifikasi Telegram via bot, mencakup:
+#### `api/telegram.py` — Notifikasi OUTBOUND
 
 | Fungsi | Trigger | Konten |
 |---|---|---|
-| `notify_restart()` | Startup agent (cooldown 5 menit) | Waktu, symbol, mode |
-| `notify_trade_opened()` | Trade berhasil dieksekusi | Direction, entry, SL, TP, R:R, size, notional |
+| `notify_restart()` | Startup (cooldown 5 menit) | Waktu, symbol, mode (TESTNET/LIVE) |
+| `notify_trade_opened()` | Trade dieksekusi | Direction, entry, SL, TP, R:R, size, notional |
 | `notify_trade_closed()` | Posisi tertutup | Exit price, PnL (USDT & %) |
-| `notify_decision()` | Setiap keputusan non-HOLD | Action, confidence, risk status, reasoning |
-| `notify_halt()` | Circuit-breaker aktif | Alasan halt |
+| `notify_decision()` | Keputusan (HOLD+non-APPROVE **silent**) | Action, confidence, risk status, reasoning |
+| `notify_halt()` | Circuit-breaker | Alasan halt |
+| `notify_risk_reject()` | — | **No-op** (terlalu berisik) |
 | `notify_error()` | Error eksekusi | Context & error message |
 | `notify_backtest_complete()` | Backtest selesai | Return, win rate, max drawdown |
 
-### 7.8 Store — Redis & PostgreSQL
+#### `api/telegram_bot.py` — Bot kontrol INBOUND (long-polling)
+
+Loop `getUpdates` (long-poll `timeout=30`, `allowed_updates=["message"]`), offset di Redis (`telegram:bot_offset`), toleran error jaringan. **Hanya `TELEGRAM_CHAT_ID` terotorisasi** yang dilayani.
+
+| Command | Aksi |
+|---|---|
+| `/status` | Status agent (halted/running) + balance + ada/tidak posisi |
+| `/positions` | Detail posisi: record Redis (entry/SL/TP, proteksi 🛡️ NATIVE vs ⚙️ SOFTWARE) + posisi exchange (PnL, liq) |
+| `/check [SYMBOL]` | On-demand TA + sentiment (mis. `BTCUSDT.P`). Tanpa argumen → bot menunggu simbol (flag `telegram:await_check:{chat_id}`, TTL 120s) |
+| `/halt` | Set kill switch ON |
+| `/resume` | Kill switch OFF |
+| `/close confirm` | Market-close semua posisi (`close_all_positions`) |
+| `/help` | Daftar perintah |
+
+> **Catatan log:** baris `... getUpdates "HTTP/1.1 200 OK"` muncul tiap ~30 detik (long-poll). Di antara dua tick analisa (300s) akan terlihat ±10 baris getUpdates — ini normal, bukan tanda agent berhenti menganalisa.
+
+### 7.8 On-Demand Analysis (`/check`)
+
+**File:** `engines/on_demand.py` — **terisolasi penuh** dari live trading loop (tidak menyentuh exchange trading, posisi, leverage, atau Redis position key).
+
+- **`normalize_symbol`** — `BTCUSDT.P` / `btc/usdt` / `BTC` → `BTCUSDT`.
+- **`_fetch_candles`** — 1h OHLCV via instance `ccxt.async_support` **sendiri** (read-only, ditutup setelah pakai).
+- **`_fetch_headlines`** — RSS yang sama (CoinDesk/CoinTelegraph/Decrypt), dedup, maks 15.
+- **`_analyze_sentiment`** — LLM (`role="sentiment"`) menilai sentiment koin spesifik (memperhitungkan spillover macro BTC/ETH).
+- **`analyze_symbol(raw)`** → `CheckResult(symbol, price, ta, sentiment_score, sentiment_summary)`. Raise `ValueError` jika data < 210 candle (simbol salah).
+
+### 7.9 Store — Redis & PostgreSQL
 
 #### `store/redis_client.py`
-
-- Singleton `aioredis.Redis` client dengan `decode_responses=True`
-- Fungsi: `get_redis()`, `close_redis()`
+Singleton `aioredis.Redis` (`decode_responses=True`). `get_redis()`, `close_redis()`.
 
 **Key convention:**
 
 | Key | Tipe | TTL | Deskripsi |
 |---|---|---|---|
-| `ohlcv:{symbol}:{timeframe}` | List | — | Rolling window OHLCV (max 500) |
-| `position:{symbol}` | String | — | JSON posisi terbuka |
+| `ohlcv:{symbol}:{timeframe}` | List | — | Rolling window OHLCV (max ~500) |
+| `position:{symbol}` | String | — | JSON posisi terbuka (termasuk `native_protected`, `entry_time`) |
 | `agent:kill_switch` | String | — | Ada = halted |
 | `agent:macro_flag` | String | — | `NORMAL` / `HIGH_RISK` |
+| `market:prev_oi` | String | — | Open interest siklus sebelumnya (hitung `oi_change_pct`) |
 | `news:seen:{id}` | String | 86400s | Deduplikasi berita |
 | `news:queue:{symbol}` | List | — | News item terbaru |
 | `telegram:last_restart` | String | 300s | Cooldown notifikasi restart |
+| `telegram:bot_offset` | String | — | Offset `getUpdates` bot kontrol |
+| `telegram:await_check:{chat_id}` | String | 120s | Bot menunggu simbol setelah `/check` |
 
 #### `store/postgres.py`
-
-- asyncpg connection pool singleton
-- Fungsi: `get_pool()`, `close_pool()`, `create_tables()`
+asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 
 **Tables:**
 
-1. **`ohlcv`** — Historical OHLCV data (digunakan backtesting)
-   - UNIQUE on `(symbol, timeframe, open_time)` — upsert safe
+1. **`ohlcv`** — OHLCV historis (backtesting), UNIQUE `(symbol, timeframe, open_time)` (upsert-safe).
+2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode.
+3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode.
+4. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades.
 
-2. **`trades`** — Trade log (setiap posisi terbuka & tertutup)
-   - Kolom: symbol, direction, entry_price, exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode
-
-3. **`agent_decisions`** — Setiap keputusan agent per siklus
-   - Kolom: symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode
-
-4. **`backtest_results`** — Hasil backtest
-   - equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades
-
-### 7.9 Monitoring — Prometheus Metrics
+### 7.10 Monitoring — Prometheus Metrics
 
 **File:** `monitoring/metrics.py`
 
 | Metric | Tipe | Label | Deskripsi |
 |---|---|---|---|
-| `agent_signals_total` | Counter | `action` (LONG/SHORT/HOLD) | Total sinyal trade |
+| `agent_signals_total` | Counter | `action` | Total sinyal trade |
 | `agent_risk_rejections_total` | Counter | `reason` | Total penolakan risk gate |
 | `agent_daily_pnl_usdt` | Gauge | — | PnL harian |
 | `agent_equity_usdt` | Gauge | — | Total equity akun |
 | `agent_open_position` | Gauge | — | 1 jika ada posisi terbuka |
-| `agent_graph_latency_seconds` | Histogram | — | Latensi eksekusi graph (buckets: 0.5, 1, 2, 5, 10, 30) |
+| `agent_graph_latency_seconds` | Histogram | — | Latensi graph (buckets 0.5–30) |
 
-Endpoint `/metrics` via ASGI mount menggunakan `make_asgi_app()`.
+Endpoint `/metrics` via ASGI mount (`make_asgi_app()`).
 
-### 7.10 Backtesting Engine
+### 7.11 Backtesting Engine
 
 **Package:** `backtest/`
 
-#### `backtest/runner.py`
-
-Backtest replay historis melalui LangGraph yang **sama persis** dengan live:
-
-1. `BacktestDataSource.load(timeframe)` — load candle dari PostgreSQL
-2. Iterasi setiap candle:
-   - Cek apakah posisi terbuka terkena SL/TP
-   - Hitung equity & equity curve
-   - Buat `AgentState` dengan candle yang terlihat hingga titik ini
-   - Jalankan `graph.ainvoke(state)` — dapatkan keputusan
-   - Jika trade disetujui & tidak ada posisi terbuka → buka posisi (kurangi fee)
-3. Simpan hasil ke `backtest_results`
-
-**Constraints:**
-- Fee rate: 0.1% per transaksi (entry + exit = 0.2% round-trip)
-- Initial equity: $1000
-- Tidak ada news feed saat backtest (sentiment = neutral)
-
-#### `backtest/results.py`
-
-Kalkulasi performa:
-- **Total return** — `(final_equity - initial) / initial`
-- **Win rate** — persentase trade dengan PnL positif
-- **Max drawdown** — peak-to-trough terbesar dari equity curve
-- **Sharpe ratio** — annualized (sqrt(252)), berdasarkan return per candle
-- **Total fees** — akumulasi biaya
-
-#### `backtest/data_collector.py`
-
-CLI untuk menarik data historis dari exchange:
-
-```bash
-python -m backtest.data_collector \
-    --symbol BTCUSDT \
-    --timeframe 1h \
-    --start 2024-01-01 \
-    --end 2024-12-31
-```
-
-Data disimpan ke tabel `ohlcv` di PostgreSQL.
-
-#### `backtest/source.py`
-
-`BacktestDataSource` — implementasi `DataSource` protocol untuk backtest:
-- `load(timeframe, warmup=210)` — load warmup + live candle dari PostgreSQL
-- `advance()` — maju satu candle, return `OHLCV | None`
-- `has_next()` — cek apakah masih ada candle
-- `get_candles()` — return N candle terakhir dari posisi cursor (sama seperti LiveDataSource)
+- **`runner.py`** — replay historis melalui LangGraph yang **sama** dengan live: load candle dari Postgres, iterasi per candle (cek SL/TP posisi, hitung equity curve, `graph.ainvoke`, buka posisi jika approve & flat, kurangi fee). Fee 0.1%/sisi (0.2% round-trip), initial equity $1000, tanpa news (sentiment netral).
+- **`results.py`** — total return, win rate, max drawdown, Sharpe (annualized √252), total fees.
+- **`data_collector.py`** — CLI tarik OHLCV historis ke Postgres: `python -m backtest.data_collector --symbol BTCUSDT --timeframe 1h --start 2024-01-01 --end 2024-12-31`.
+- **`source.py`** — `BacktestDataSource` (implementasi `DataSource`): `load(timeframe, warmup=210)`, `advance()`, `has_next()`, `get_candles()`.
 
 ---
 
-## 8. API Endpoints
+## 8. Operational Scripts
 
-### Public Endpoints
+Dijalankan manual (mis. di VM via `docker compose exec live-agent python scripts/<file>.py`). Berguna untuk inspeksi/intervensi tanpa masuk kode.
+
+| Script | Fungsi |
+|---|---|
+| `scripts/check_positions.py` | Tampilkan **balance** (total/available/used margin), **SL/TP** dari Redis, **open positions** exchange (entry, PnL, liq), dan **open orders** (native SL/TP) |
+| `scripts/protect_position.py` | Tulis record posisi ke Redis agar **software stop** aktif untuk posisi yang belum tercatat (mis. setelah restart). Args: `--action --entry --size --sl --tp` |
+| `scripts/close_positions.py` | Market-close semua posisi + hapus record Redis (`close_all_positions`) |
+
+> Operasi yang sama juga tersedia via Telegram: `/positions`, `/close confirm` (lihat [7.7](#apitelegram_botpy--bot-kontrol-inbound-long-polling)).
+
+---
+
+## 9. API Endpoints
+
+### Public
 
 | Method | Path | Auth | Deskripsi |
 |---|---|---|---|
 | `GET` | `/health` | Tidak | Health check |
+| `GET` | `/metrics` | Tidak | Prometheus metrics (ASGI mount) |
 
-### Protected Endpoints (Bearer Token)
+### Protected (Bearer Token = `API_SECRET_KEY`)
 
-| Method | Path | Auth | Deskripsi |
-|---|---|---|---|
-| `POST` | `/agent/halt` | Ya | Set kill switch → hentikan semua trading |
-| `POST` | `/agent/resume` | Ya | Hapus kill switch → lanjutkan trading |
-| `GET` | `/agent/status` | Ya | Status agent (halted/running, symbol, open position) |
-| `POST` | `/agent/macro-flag` | Ya | Set macro flag (`NORMAL` / `HIGH_RISK`) |
-| `POST` | `/backtest/run` | Ya | Jalankan backtest (async, return `run_id`) |
-| `GET` | `/backtest/results` | Ya | List 20 backtest terakhir |
-| `GET` | `/backtest/{run_id}` | Ya | Detail hasil backtest |
-| `GET` | `/metrics` | Tidak | Prometheus metrics (via ASGI mount) |
+| Method | Path | Deskripsi |
+|---|---|---|
+| `POST` | `/agent/halt` | Set kill switch → hentikan trading |
+| `POST` | `/agent/resume` | Hapus kill switch |
+| `GET` | `/agent/status` | Status (halted/running, symbol, open_position) |
+| `POST` | `/agent/macro-flag` | Set macro flag (`NORMAL` / `HIGH_RISK`) |
+| `POST` | `/backtest/run` | Jalankan backtest (async, return `run_id`) |
+| `GET` | `/backtest/results` | List 20 backtest terakhir |
+| `GET` | `/backtest/{run_id}` | Detail hasil backtest |
 
-### Contoh Penggunaan
+### Contoh
 
 ```bash
-# Kill switch
-curl -X POST http://localhost:8000/agent/halt \
-  -H "Authorization: Bearer dev_secret"
+curl -X POST http://localhost:8000/agent/halt -H "Authorization: Bearer dev_secret"
 
-# Set macro flag
 curl -X POST http://localhost:8000/agent/macro-flag \
-  -H "Authorization: Bearer dev_secret" \
-  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev_secret" -H "Content-Type: application/json" \
   -d '{"flag": "HIGH_RISK"}'
 
-# Jalankan backtest
 curl -X POST http://localhost:8000/backtest/run \
-  -H "Authorization: Bearer dev_secret" \
-  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev_secret" -H "Content-Type: application/json" \
   -d '{"symbol": "BTCUSDT", "start": "2024-01-01", "end": "2024-12-31", "timeframe": "1h"}'
 ```
 
 ---
 
-## 9. Testing
-
-### Menjalankan Tests
+## 10. Testing
 
 ```bash
-# Semua test
-pytest
-
-# Test spesifik package
+pytest                                   # semua test
 pytest engines/ risk/ --asyncio-mode=auto
-
-# Dengan coverage
 pytest --cov=. --cov-report=term-missing
-
-# Verbose
-pytest -v
 ```
 
-### Test Coverage
+| File | Apa yang di-test |
+|---|---|
+| `tests/agents/test_graph.py` | Graph run-to-completion (mock LLM) |
+| `tests/api/test_endpoints.py` | Health, auth, halt, macro-flag |
+| `tests/backtest/test_runner.py` | BacktestDataSource iterations |
+| `tests/engines/test_ta_engine.py` | Bullish/bearish signal, min candle, R:R |
+| `tests/engines/test_sentiment_engine.py` | Empty news, HIGH_RISK override, weighted avg |
+| `tests/risk/test_risk_gate.py` | Semua jalur validasi (approve/reject/halt) |
 
-| File | Fixtures | Apa yang di-test |
-|---|---|---|
-| `tests/agents/test_graph.py` | `_state()` | Graph run-to-completion, mock LLM |
-| `tests/api/test_endpoints.py` | `client()` | Health, auth, halt, macro-flag |
-| `tests/backtest/test_runner.py` | — | BacktestDataSource iterations |
-| `tests/engines/test_ta_engine.py` | `_candles()` | Bullish/bearish signals, min candle, R:R |
-| `tests/engines/test_sentiment_engine.py` | `_news()` | Empty news, HIGH_RISK override, weighted avg |
-| `tests/risk/test_risk_gate.py` | `_account()`, `_signal()` | All validation paths (approve, reject, halt) |
-
-**Mocking strategy:**
-- LLM calls (`engines.sentiment_engine.complete`, `agents.nodes.complete`) → `AsyncMock`
-- Database pool (`get_pool`) → `AsyncMock`
-- Redis (`get_redis`) → `AsyncMock`
+**Mocking:** LLM (`complete`), DB pool (`get_pool`), Redis (`get_redis`) → `AsyncMock`.
 
 ---
 
-## 10. Deployment
-
-### Docker Compose (Production)
+## 11. Deployment
 
 ```bash
-# Deploy dengan konfigurasi production
+# Production
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-
-# Siapkan .env.prod dengan kunci live
+# Siapkan .env.prod dengan kunci live (JANGAN di-commit)
 ```
 
 ### Service Architecture
@@ -779,56 +779,45 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ### Production Checklist
 
 - [ ] Ganti `API_SECRET_KEY` dengan nilai kuat
-- [ ] Set `EXCHANGE_TESTNET=false` dan gunakan API key live
-- [ ] Gunakan `.env.prod` terpisah (tidak di-commit)
-- [ ] Konfigurasi **volume persistence** untuk Redis & PostgreSQL
-- [ ] Set alert Prometheus untuk drawdown > 3%
-- [ ] Pastikan Grafana dashboard monitoring aktif
-- [ ] Test kill switch sebelum live trading
-- [ ] Monitor selama 72 jam pertama terus-menerus
+- [ ] Set `EXCHANGE_TESTNET=false` + API key live **TANPA izin Withdraw**
+- [ ] `.env.prod` terpisah (di `.gitignore`)
+- [ ] Volume persistence untuk Redis & PostgreSQL
+- [ ] Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (kontrol jarak jauh)
+- [ ] Alert Prometheus untuk drawdown
+- [ ] Test kill switch (`/agent/halt` atau `/halt` Telegram) sebelum live
+- [ ] Monitor 72 jam pertama terus-menerus
 
 ---
 
-## 11. Development Guide
+## 12. Development Guide
 
 ### Menambahkan Engine Baru
 
-1. Buat file di `engines/`
-2. Definisikan output dataclass di `engines/types.py`
-3. Tambahkan field baru di `AgentState` di `agents/state.py`
-4. Buat node baru di `agents/nodes.py`
-5. Tambahkan edge di `agents/graph.py`
-6. Update prompt `reasoning_node` untuk menyertakan sinyal baru
+1. Buat file di `engines/` → 2. Output dataclass di `engines/types.py` → 3. Field baru di `AgentState` → 4. Node baru di `agents/nodes.py` → 5. Edge di `agents/graph.py` → 6. Update prompt `reasoning_node`.
 
 ### Aturan Keamanan
 
-1. **LLM never touches executor** — semua sinyal lewat `risk_gate.py`
-2. **Kill switch wajib** — build sebelum live trading
-3. **Testnet dulu** — jangan pernah gunakan API key live saat development
-4. **OCO orders** — pasang SL + TP segera setelah posisi terbuka
-5. **20% balance reserve** — jangan trade > 80% balance (cadangan fee)
-6. **Circuit breaker** — halt otomatis jika drawdown > 5% dalam sehari
+1. **LLM never touches executor** — semua sinyal lewat `risk_gate.py`.
+2. **API key TANPA Withdraw** — jangan pernah centang Enable Withdrawals di Binance.
+3. **Kill switch wajib** — bangun sebelum live trading.
+4. **Testnet dulu** — jangan API key live saat development.
+5. **Native SL/TP + software backup** — pasang segera setelah posisi terbuka; software stop jaga kalau native ditolak.
+6. **Auto-safe leverage** — likuidasi dijaga ≥ 2× jarak SL.
+7. **Circuit breaker** — HALT otomatis jika drawdown harian > 20%.
+8. **.env jangan di-commit** — berisi API key nyata (exchange, LLM, Telegram).
 
 ### Troubleshooting
 
-| Masalah | Kemungkinan Penyebab | Solusi |
+| Masalah | Penyebab | Solusi |
 |---|---|---|
-| `fetch_account_state failed` | Exchange API key salah / testnet down | Verifikasi `.env`, cek koneksi exchange |
-| `LLM ... failed after 3 attempts` | API key invalid / rate limit | Cek `LLM_API_KEY`, cek provider status |
-| Redis connection error | Redis container tidak running | `docker compose up -d redis` |
-| PostgreSQL connection error | Postgres container tidak running | `docker compose up -d postgres` |
-| `Notional below min` pada backtest | Equity kecil + price tinggi | Backtest dengan equity lebih besar atau pair lebih murah |
-| Tidak ada sinyal trade | Kurang dari 210 candle | Bootstrap ulang: `python main.py` |
-| WebSocket disconnect | Network / Binance rate limit | Auto-reconnect built-in (5s delay) |
-
-### Alur Development yang Direkomendasikan
-
-```
-Fase 0 → Fase 1 → Fase 2 → Fase 3 → Fase 4 → Fase 5
-(Minggu 1) (Mgg 2) (Mgg 3) (Mgg 4) (Mgg 5) (Mgg 6)
-```
-
-Detail setiap fase ada di `BRIEF.md`.
+| `-2019 Margin is insufficient` | `set_leverage` ditolak diam-diam (subaccount maks 5x) → margin demand pakai leverage lama | Ditangani `_apply_leverage` + size cap; cek log "Leverage aktif: Nx" |
+| `-4120 STOP_ORDER_SWITCH_ALGO` | Conditional order via endpoint lama (migrasi 2025-12-09) | Sudah pakai endpoint Algo baru `/fapi/v1/algoOrder` |
+| Posisi langsung close setelah open | Candle stale → entry/SL/TP melenceng | Stale-price guard + anchor SL/TP ke fill + bootstrap refetch |
+| Setelah close tidak ada analisa, cuma getUpdates | Loop analisa timer 300s (bukan event-driven) | Normal — tunggu tick berikutnya; getUpdates = long-poll Telegram |
+| `fetch_account_state failed` | API key salah / testnet down | Verifikasi `.env`, koneksi exchange |
+| `LLM ... failed after 3 attempts` | API key invalid / rate limit / timeout | Cek `LLM_API_KEY` / `NVIDIA_API_KEY`, status provider |
+| Redis/Postgres connection error | Container tidak running | `docker compose up -d redis postgres` |
+| Tidak ada sinyal trade | < 210 candle / candle stale | Bootstrap ulang; cek feed WS |
 
 ---
 
