@@ -61,6 +61,9 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if pos_raw:
             account.open_positions = 1
 
+        streak_raw = await redis.get("agent:loss_streak")
+        account.consecutive_losses = int(streak_raw) if streak_raw else 0
+
         try:
             mkt = await fetch_market_context()
         except Exception as e:
@@ -155,8 +158,30 @@ async def on_position_close(pos: dict, exit_price: float) -> None:
     open_position.set(0)
     await notify_trade_closed(settings.trading_symbol, exit_price, pnl, pnl_pct)
 
+    # Consecutive-loss circuit breaker: a win resets the streak; a loss extends it and,
+    # once it reaches the profile threshold, sets the kill switch (manual /resume required).
+    redis = await get_redis()
+    if pnl < 0:
+        streak = await redis.incr("agent:loss_streak")
+        max_losses = settings.active_risk_profile.max_consecutive_losses
+        if streak >= max_losses:
+            await redis.set("agent:kill_switch", "1")
+            logger.warning("Loss streak %d >= %d — auto-halt (kill switch ON)", streak, max_losses)
+            await notify_halt(
+                f"Loss streak {streak} reached — auto-halt. Send /resume to continue."
+            )
+    else:
+        await redis.delete("agent:loss_streak")
+
 
 async def main() -> None:
+    p = settings.active_risk_profile
+    logger.info(
+        "Risk profile: %s (max_loss=%.0f%%/trade, max_lev=%dx, max_daily_dd=%.0f%%, "
+        "loss_streak_halt=%d)",
+        settings.risk_profile, p.max_loss_per_trade * 100, p.max_leverage,
+        p.max_daily_drawdown * 100, p.max_consecutive_losses,
+    )
     await create_tables()
     await bootstrap_ohlcv(settings.trading_symbol, ["1h", "1m"], limit=250)
     await notify_restart()

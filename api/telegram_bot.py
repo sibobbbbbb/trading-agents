@@ -132,8 +132,9 @@ async def _cmd_halt(client: httpx.AsyncClient, chat_id: int) -> None:
 async def _cmd_resume(client: httpx.AsyncClient, chat_id: int) -> None:
     redis = await get_redis()
     await redis.delete("agent:kill_switch")
+    await redis.delete("agent:loss_streak")  # reset consecutive-loss breaker
     await _reply(client, chat_id,
-                 "✅ <b>Kill switch OFF</b>\nAgent kembali aktif.")
+                 "✅ <b>Kill switch OFF</b>\nAgent kembali aktif (loss streak direset).")
 
 
 async def _cmd_close(client: httpx.AsyncClient, chat_id: int) -> None:

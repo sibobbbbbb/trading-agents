@@ -1,4 +1,40 @@
+from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RiskProfile(BaseModel):
+    """Deterministic risk constants consumed by the (non-bypassable) risk gate.
+
+    These are intentionally NOT LLM-controllable: the gate reads a frozen profile
+    constructed from config, never any model-derived value.
+    """
+    max_loss_per_trade: float        # fraction of equity lost if SL is hit
+    max_daily_drawdown: float        # halt for the day past this loss
+    max_leverage: int                # hard cap on auto-sized leverage
+    min_risk_reward: float           # TP distance must be >= this * SL distance
+    min_notional_buffer: float = 1.05
+    max_open_positions: int = 1
+    liq_buffer: float = 2.0          # liquidation must sit >= this * SL distance from entry
+    max_consecutive_losses: int = 4  # consecutive-loss circuit breaker -> HALT until /resume
+
+
+# Named profiles. `validation` is the conservative default used while the system's
+# edge is still unproven; `aggressive` preserves the original hard-coded values and
+# must be selected explicitly via RISK_PROFILE=aggressive.
+RISK_PROFILES: dict[str, "RiskProfile"] = {
+    "validation": RiskProfile(
+        max_loss_per_trade=0.01,
+        max_daily_drawdown=0.05,
+        max_leverage=3,
+        min_risk_reward=2.0,
+    ),
+    "aggressive": RiskProfile(
+        max_loss_per_trade=0.10,
+        max_daily_drawdown=0.20,
+        max_leverage=10,
+        min_risk_reward=2.0,
+    ),
+}
 
 
 class Settings(BaseSettings):
@@ -39,6 +75,14 @@ class Settings(BaseSettings):
 
     futures_leverage: int = 3
     futures_margin_mode: str = "isolated"  # "isolated" | "cross"
+
+    # Risk profile selector: "validation" (conservative default) | "aggressive".
+    # Switching is explicit (env RISK_PROFILE=...) and logged at startup.
+    risk_profile: str = "validation"
+
+    @property
+    def active_risk_profile(self) -> RiskProfile:
+        return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])
 
 
 settings = Settings()

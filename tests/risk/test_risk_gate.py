@@ -1,6 +1,13 @@
 import pytest
 from agents.state import AccountState, TradeSignal, RiskDecisionStatus
+from config import RISK_PROFILES
 from risk.risk_gate import validate
+
+# The numeric sizing/leverage tests below assert exact figures that depend on the
+# profile constants, so they pin the `aggressive` profile (the original hard-coded
+# values: 10% loss, 10x cap). Profile-independent and validation-default behaviour
+# is covered by the dedicated tests further down.
+AGGRESSIVE = RISK_PROFILES["aggressive"]
 
 
 def _account(**kw) -> AccountState:
@@ -15,7 +22,7 @@ def _signal(**kw) -> TradeSignal:
 
 
 def test_approve_valid_long():
-    d = validate(_signal(), _account())
+    d = validate(_signal(), _account(), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.APPROVE
     # position_size = (1000 * 0.10) / (50000 - 49000) = 0.10
     assert d.position_size == pytest.approx(0.10)
@@ -24,36 +31,38 @@ def test_approve_valid_long():
 
 
 def test_reject_insufficient_rr():
-    d = validate(_signal(take_profit=51500.0), _account())
+    d = validate(_signal(take_profit=51500.0), _account(), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.REJECT
     assert "R:R" in d.reason
 
 
 def test_reject_missing_stop_loss():
-    d = validate(_signal(stop_loss=0.0), _account())
+    d = validate(_signal(stop_loss=0.0), _account(), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.REJECT
 
 
 def test_reject_position_already_open():
-    d = validate(_signal(), _account(open_positions=1))
+    d = validate(_signal(), _account(open_positions=1), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.REJECT
     assert "position_already_open" in d.reason
 
 
 def test_halt_on_daily_drawdown():
-    d = validate(_signal(), _account(daily_pnl_pct=-0.25))
+    # aggressive max_daily_drawdown=0.20 -> -25% trips it
+    d = validate(_signal(), _account(daily_pnl_pct=-0.25), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.HALT
 
 
 def test_hold_action_is_rejected():
-    d = validate(_signal(action="HOLD"), _account())
+    d = validate(_signal(action="HOLD"), _account(), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.REJECT
     assert "hold" in d.reason.lower()
 
 
 def test_leverage_auto_scales_with_stop_distance():
-    # wide 10% stop -> safe_lev = 1/(2*0.10) = 5 (below the 10x cap)
-    d = validate(_signal(entry=50000.0, stop_loss=45000.0, take_profit=60000.0), _account())
+    # wide 10% stop -> safe_lev = 1/(2*0.10) = 5 (below the 10x aggressive cap)
+    d = validate(_signal(entry=50000.0, stop_loss=45000.0, take_profit=60000.0),
+                 _account(), profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.APPROVE
     assert d.leverage == 5
     # position_size = (1000 * 0.10) / 5000 = 0.02
@@ -63,7 +72,7 @@ def test_leverage_auto_scales_with_stop_distance():
 def test_max_loss_is_fixed_fraction_of_equity():
     # loss-oriented invariant: position_size * stop_distance == equity * 0.10
     sig, acc = _signal(), _account()
-    d = validate(sig, acc)
+    d = validate(sig, acc, profile=AGGRESSIVE)
     stop_distance = abs(sig.entry - sig.stop_loss)
     assert d.position_size * stop_distance == pytest.approx(acc.total_equity_usdt * 0.10)
 
@@ -71,6 +80,60 @@ def test_max_loss_is_fixed_fraction_of_equity():
 def test_reject_when_margin_exceeds_available():
     # tight 1% stop -> huge notional, leverage capped at 10 -> margin > available
     acc = _account(total_equity_usdt=1000.0, available_balance_usdt=500.0)
-    d = validate(_signal(entry=50000.0, stop_loss=49500.0, take_profit=51500.0), acc)
+    d = validate(_signal(entry=50000.0, stop_loss=49500.0, take_profit=51500.0),
+                 acc, profile=AGGRESSIVE)
     assert d.status == RiskDecisionStatus.REJECT
     assert "Margin" in d.reason
+
+
+# ── Risk profiles (T4) ─────────────────────────────────────────────────────────
+
+def test_validation_is_default_profile():
+    # When no profile is passed, the conservative `validation` profile is used:
+    # max_loss_per_trade=0.01, max_leverage=3.
+    d = validate(_signal(), _account())
+    assert d.status == RiskDecisionStatus.APPROVE
+    # position_size = (1000 * 0.01) / (50000 - 49000) = 0.01
+    assert d.position_size == pytest.approx(0.01)
+    # stop_pct=2% -> safe_lev=25, capped at validation max_leverage=3
+    assert d.leverage == 3
+
+
+def test_validation_profile_values():
+    p = RISK_PROFILES["validation"]
+    assert p.max_loss_per_trade == 0.01
+    assert p.max_daily_drawdown == 0.05
+    assert p.max_leverage == 3
+    assert p.min_risk_reward == 2.0
+
+
+def test_validation_drawdown_breaker_is_tighter():
+    # -6% trips validation's 5% drawdown limit (but not aggressive's 20%)
+    d = validate(_signal(), _account(daily_pnl_pct=-0.06))
+    assert d.status == RiskDecisionStatus.HALT
+
+
+# ── Consecutive-loss circuit breaker (T4) ────────────────────────────────────────
+
+def test_loss_streak_triggers_halt():
+    # default validation max_consecutive_losses=4
+    d = validate(_signal(), _account(consecutive_losses=4))
+    assert d.status == RiskDecisionStatus.HALT
+    assert "loss streak" in d.reason.lower()
+
+
+def test_loss_streak_below_threshold_allows_trade():
+    d = validate(_signal(), _account(consecutive_losses=3))
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
+# ── Min-notional reality check (T4) ──────────────────────────────────────────────
+
+def test_min_notional_rejects_without_inflating_size():
+    # At 1% risk on a tiny $10 account, notional falls below the exchange minimum.
+    # The gate must REJECT clearly, NOT silently inflate risk.
+    acc = _account(total_equity_usdt=10.0, available_balance_usdt=10.0, exchange_min_notional=5.0)
+    d = validate(_signal(entry=50000.0, stop_loss=49000.0, take_profit=52100.0), acc)
+    assert d.status == RiskDecisionStatus.REJECT
+    assert "min notional" in d.reason.lower()
+    assert d.position_size == 0.0  # not inflated

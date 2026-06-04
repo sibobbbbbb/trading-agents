@@ -477,33 +477,43 @@ Skor berita per item via LLM (`role="sentiment"`), dikalibrasi khusus **HYPE / H
 
 ### 7.3 Risk Gate
 
-**File:** `risk/risk_gate.py` — **NON-BYPASSABLE**, deterministik, hard-coded constants (bukan dari LLM).
+**File:** `risk/risk_gate.py` — **NON-BYPASSABLE**, deterministik. Konstanta **config-driven** (via `RiskProfile` di `config.py`), **bukan dari LLM**: `validate()` membaca profil yang di-pass atau `settings.active_risk_profile` (tidak pernah nilai turunan LLM).
 
-#### Konstanta
+#### Risk Profiles (config-driven)
 
-| Konstanta | Nilai | Deskripsi |
-|---|---|---|
-| `MAX_LOSS_PER_TRADE` | `0.10` (10%) | Maks rugi per trade dari equity (sizing berbasis loss) |
-| `MIN_RISK_REWARD` | `2.0` | TP harus ≥ 2× jarak SL |
-| `MAX_DAILY_DRAWDOWN` | `0.20` (20%) | Circuit-breaker → HALT (~2 trade rugi @10%) |
-| `MIN_NOTIONAL_BUFFER` | `1.05` | Order harus ≥ 5% di atas minimum exchange |
-| `MAX_OPEN_POSITIONS` | `1` | Satu posisi terbuka maksimal |
-| `LIQ_BUFFER` | `2.0` | Likuidasi minimal 2× jarak SL dari entry |
-| `MAX_LEVERAGE` | `10` | Plafon leverage |
+Profil dipilih lewat env `RISK_PROFILE` (default `validation`) dan **di-log saat startup**. Didefinisikan di `config.py` (`RISK_PROFILES`):
 
-> **Konteks akun mikro:** loss 10%/trade & DD harian 20% sengaja agresif untuk modal kecil agar notional bisa lolos minimum exchange. Sesuaikan untuk modal lebih besar.
+| Parameter | `validation` (default) | `aggressive` | Deskripsi |
+|---|---|---|---|
+| `max_loss_per_trade` | `0.01` (1%) | `0.10` (10%) | Maks rugi per trade dari equity (sizing berbasis loss) |
+| `max_daily_drawdown` | `0.05` (5%) | `0.20` (20%) | Circuit-breaker harian → HALT |
+| `max_leverage` | `3` | `10` | Plafon leverage |
+| `min_risk_reward` | `2.0` | `2.0` | TP harus ≥ 2× jarak SL |
+| `min_notional_buffer` | `1.05` | `1.05` | Order harus ≥ 5% di atas minimum exchange |
+| `max_open_positions` | `1` | `1` | Satu posisi terbuka maksimal |
+| `liq_buffer` | `2.0` | `2.0` | Likuidasi minimal 2× jarak SL dari entry |
+| `max_consecutive_losses` | `4` | `4` | Breaker beruntun-rugi → HALT sampai `/resume` |
+
+> **`validation` adalah default selama edge belum terbukti** — tujuannya bertahan cukup lama untuk mengumpulkan sampel yang berarti, bukan memaksimalkan ukuran per-trade. `aggressive` (nilai lama 10%/3x→10x) harus dipilih eksplisit (`RISK_PROFILE=aggressive`).
+
+#### Consecutive-loss circuit breaker
+
+- `agent:loss_streak` (Redis) di-`incr` tiap trade rugi, di-`delete` tiap trade menang (di `on_position_close`, `main.py`).
+- Saat streak `>= max_consecutive_losses`, `on_position_close` menyetel `agent:kill_switch` dan kirim notifikasi Telegram (auto-HALT). `validate()` juga me-`HALT` jika `account.consecutive_losses >= max_consecutive_losses`.
+- `/resume` (API & Telegram) menghapus **`agent:kill_switch` dan `agent:loss_streak`** → reset breaker.
 
 #### Alur Validasi (`validate`)
 
 1. **HOLD** → reject.
-2. **Daily drawdown** → HALT jika `daily_pnl_pct ≤ -20%`.
-3. **Max open positions** → reject jika sudah ada posisi.
-4. **Stop loss defined** → reject jika SL = 0; **entry > 0**; **stop_distance ≠ 0**.
-5. **Risk:Reward** → reject jika `reward/stop_distance < 2.0`.
-6. **Loss-oriented sizing**: `max_loss_usd = equity * 0.10`; `position_size = max_loss_usd / stop_distance`; `notional = position_size * entry`.
-7. **Auto-safe leverage**: `safe_leverage = 1 / (LIQ_BUFFER * stop_pct)`; `leverage = max(1, int(min(safe_leverage, MAX_LEVERAGE)))`; `margin = notional / leverage`. → SL pasti kena sebelum likuidasi.
-8. **Notional minimum** → reject jika `notional < exchange_min * 1.05`.
-9. **Margin + fee check**: `required = margin + notional*0.002 (taker 0.04%×2)`; reject jika `required > available * 0.90`.
+2. **Daily drawdown** → HALT jika `daily_pnl_pct ≤ -max_daily_drawdown`.
+3. **Loss streak** → HALT jika `consecutive_losses ≥ max_consecutive_losses`.
+4. **Max open positions** → reject jika sudah ada posisi.
+5. **Stop loss defined** → reject jika SL = 0; **entry > 0**; **stop_distance ≠ 0**.
+6. **Risk:Reward** → reject jika `reward/stop_distance < min_risk_reward`.
+7. **Loss-oriented sizing**: `max_loss_usd = equity * max_loss_per_trade`; `position_size = max_loss_usd / stop_distance`; `notional = position_size * entry`.
+8. **Auto-safe leverage**: `safe_leverage = 1 / (liq_buffer * stop_pct)`; `leverage = max(1, int(min(safe_leverage, max_leverage)))`; `margin = notional / leverage`. → SL pasti kena sebelum likuidasi.
+9. **Notional minimum (reality check)** → jika `notional < exchange_min * min_notional_buffer`, **REJECT** dengan alasan jelas ("position too small for min notional… capital too small for this pair") + log warning. **Tidak** menggelembungkan risiko untuk lolos minimum — under-capitalisation disurfacekan apa adanya.
+10. **Margin + fee check**: `required = margin + notional*0.002 (taker 0.04%×2)`; reject jika `required > available * 0.90`.
 
 Lolos → `RiskDecision.approve(position_size, leverage)`.
 

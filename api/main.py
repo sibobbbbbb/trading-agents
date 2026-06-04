@@ -53,6 +53,7 @@ async def halt():
 async def resume():
     redis = await get_redis()
     await redis.delete(KILL_SWITCH_KEY)
+    await redis.delete("agent:loss_streak")  # clear consecutive-loss breaker
     return {"status": "running"}
 
 

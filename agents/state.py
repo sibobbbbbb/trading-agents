@@ -48,6 +48,7 @@ class AccountState:
     daily_pnl_pct: float
     open_positions: int
     exchange_min_notional: float
+    consecutive_losses: int = 0   # current losing streak (from Redis agent:loss_streak)
 
 
 @dataclass
