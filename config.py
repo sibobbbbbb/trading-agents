@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     backtest_enable_slippage: bool = True
     backtest_enable_funding: bool = True
 
+    # A/B attribution arm (T7): "ta_plus_llm" (LLM reasoning) | "ta_only" (deterministic
+    # TA-bias decision, no LLM). Lets us measure whether the LLM layer earns its tokens.
+    decision_arm: str = "ta_plus_llm"
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

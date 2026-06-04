@@ -100,6 +100,10 @@ ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS fold_index INTEGER;
 ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS regime VARCHAR(20);
 ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS is_out_of_sample BOOLEAN;
 
+-- A/B attribution arm (T7): which decision path produced the row.
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
+ALTER TABLE agent_decisions ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
+
 -- Historical funding rates for backtest funding accounting (T1).
 CREATE TABLE IF NOT EXISTS funding_history (
     symbol VARCHAR(20) NOT NULL,

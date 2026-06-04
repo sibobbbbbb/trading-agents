@@ -673,8 +673,8 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 **Tables:**
 
 1. **`ohlcv`** — OHLCV historis (backtesting), UNIQUE `(symbol, timeframe, open_time)` (upsert-safe).
-2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode.
-3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode.
+2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode, **decision_arm (T7)**.
+3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode, **decision_arm (T7)**.
 4. **`decision_audit`** (T6) — jejak replay per keputusan: symbol, timestamp, prompt_hash (sha256), prompt, raw_response, model, trade_action, entry/stop_loss/take_profit, signal_confidence, risk_decision, risk_reason, position_size, leverage, decision_arm (default `ta_plus_llm`, dipakai A/B T7), run_mode. Ditulis oleh `log_node` saat jalur reasoning LLM berjalan.
 5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades, **+ (T1)** buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt, profit_factor, expectancy_usdt, **+ (T2)** fold_index, regime, is_out_of_sample.
 6. **`funding_history`** (T1) — symbol, funding_time, funding_rate; UNIQUE `(symbol, funding_time)` (upsert-safe). Diisi `data_collector --funding`.
@@ -692,6 +692,18 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 | `agent_equity_usdt` | Gauge | — | Total equity akun |
 | `agent_open_position` | Gauge | — | 1 jika ada posisi terbuka |
 | `agent_graph_latency_seconds` | Histogram | — | Latensi graph (buckets 0.5–30) |
+| `agent_edge_expectancy_usdt` | Gauge | `arm`,`run_mode` | Expectancy per trade (T7) |
+| `agent_edge_profit_factor` | Gauge | `arm`,`run_mode` | Profit factor (T7) |
+| `agent_edge_win_rate` | Gauge | `arm`,`run_mode` | Win rate (T7) |
+| `agent_edge_avg_r` | Gauge | `arm`,`run_mode` | Rata-rata R-multiple (T7) |
+| `agent_edge_total_trades` | Gauge | `arm`,`run_mode` | Jumlah trade tertutup (T7) |
+
+#### Edge observability & A/B attribution (T7)
+
+- **`monitoring/edge.py`** — `compute_edge_metrics(trades)` (murni): `expectancy_usdt`, `profit_factor`, `win_rate`, `avg_r` (PnL dalam satuan risiko), `sharpe`, `sortino`, `total_trades`, `statistically_meaningful` (**false sampai ≥30 trade** — di bawah itu noise).
+- **`GET /agent/performance`** (Bearer) — hitung metrik per `(run_mode, decision_arm)` dari tabel `trades`, set gauge edge, balikin JSON + `statistically_meaningful`.
+- **A/B arm** (`DECISION_ARM`): `ta_plus_llm` (default, reasoning LLM) vs `ta_only` (keputusan deterministik dari TA bias + level ATR, **tanpa LLM**, tetap lewat risk gate). Setiap baris `agent_decisions`/`trades`/`decision_audit` di-tag `decision_arm`. Jalankan kedua arm (mis. di paper) lalu bandingkan expectancy: jika `ta_plus_llm` tidak mengalahkan `ta_only`, LLM tidak layak token-nya.
+- **Grafana** — panel disarankan (query langsung gauge): `agent_edge_expectancy_usdt`, `agent_edge_profit_factor`, dll, split by label `arm` & `run_mode`.
 
 Endpoint `/metrics` via ASGI mount (`make_asgi_app()`).
 
@@ -748,8 +760,9 @@ Dijalankan manual (mis. di VM via `docker compose exec live-agent python scripts
 | Method | Path | Deskripsi |
 |---|---|---|
 | `POST` | `/agent/halt` | Set kill switch → hentikan trading |
-| `POST` | `/agent/resume` | Hapus kill switch |
+| `POST` | `/agent/resume` | Hapus kill switch + reset loss-streak |
 | `GET` | `/agent/status` | Status (halted/running, symbol, open_position) |
+| `GET` | `/agent/performance` | Edge metrics per (run_mode, arm) + `statistically_meaningful` (T7) |
 | `POST` | `/agent/macro-flag` | Set macro flag (`NORMAL` / `HIGH_RISK`) |
 | `POST` | `/backtest/run` | Jalankan backtest (async, return `run_id`) |
 | `GET` | `/backtest/results` | List 20 backtest terakhir |

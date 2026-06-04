@@ -296,11 +296,11 @@ async def _record_closed_trade(pos: dict, exit_price: float) -> None:
         await conn.execute(
             """INSERT INTO trades
                (symbol, direction, entry_price, exit_price, stop_loss, take_profit,
-                position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)""",
+                position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode, decision_arm)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
             settings.trading_symbol, pos["action"],
             entry, exit_price, pos["stop_loss"], pos["take_profit"],
             size, pnl, pnl_pct,
             datetime.fromisoformat(pos["entry_time"]),
-            datetime.now(timezone.utc), "live",
+            datetime.now(timezone.utc), "live", settings.decision_arm,
         )

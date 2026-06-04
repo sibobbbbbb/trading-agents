@@ -67,6 +67,49 @@ async def status():
             "open_position": bool(pos_raw)}
 
 
+@app.get("/agent/performance", dependencies=[Depends(require_auth)])
+async def performance():
+    """Strategy-edge metrics per decision arm + run_mode (T7). Below 30 trades the
+    numbers are noise, flagged by statistically_meaningful=false."""
+    from monitoring.edge import compute_edge_metrics, MIN_MEANINGFUL_TRADES
+    from monitoring.metrics import (edge_expectancy_usdt, edge_profit_factor,
+                                    edge_win_rate, edge_avg_r, edge_total_trades)
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT pnl_usdt, entry_price, stop_loss, position_size, "
+            "run_mode, COALESCE(decision_arm, 'ta_plus_llm') AS decision_arm "
+            "FROM trades WHERE exit_price IS NOT NULL"
+        )
+
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["run_mode"], r["decision_arm"]), []).append(dict(r))
+
+    import math
+
+    def _json_safe(v):
+        return None if isinstance(v, float) and (math.isinf(v) or math.isnan(v)) else v
+
+    out = []
+    for (run_mode, arm), trades in groups.items():
+        m = compute_edge_metrics(trades)
+        edge_expectancy_usdt.labels(arm=arm, run_mode=run_mode).set(m["expectancy_usdt"])
+        pf = m["profit_factor"]
+        edge_profit_factor.labels(arm=arm, run_mode=run_mode).set(pf if pf != float("inf") else 0.0)
+        edge_win_rate.labels(arm=arm, run_mode=run_mode).set(m["win_rate"])
+        edge_avg_r.labels(arm=arm, run_mode=run_mode).set(m["avg_r"])
+        edge_total_trades.labels(arm=arm, run_mode=run_mode).set(m["total_trades"])
+        out.append({"run_mode": run_mode, "decision_arm": arm,
+                    **{k: _json_safe(v) for k, v in m.items()}})
+
+    return {
+        "min_meaningful_trades": MIN_MEANINGFUL_TRADES,
+        "note": f"metrics below {MIN_MEANINGFUL_TRADES} trades are statistical noise",
+        "groups": out,
+    }
+
+
 class MacroFlagBody(BaseModel):
     flag: str
 

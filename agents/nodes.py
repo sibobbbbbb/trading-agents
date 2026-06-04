@@ -33,6 +33,18 @@ async def reasoning_node(state: AgentState) -> AgentState:
         state.trade_signal = TradeSignal(action="HOLD", reasoning="insufficient data")
         return state
 
+    # A/B arm (T7): ta_only derives a deterministic decision from the TA bias + its
+    # ATR-sized levels — no LLM call — still passing through the deterministic risk gate.
+    if settings.decision_arm == "ta_only":
+        ta = state.ta_signal
+        action = {"BULLISH": "LONG", "BEARISH": "SHORT"}.get(ta.bias.value, "HOLD")
+        state.trade_signal = TradeSignal(
+            action=action, entry=ta.entry, stop_loss=ta.stop_loss, take_profit=ta.take_profit,
+            confidence=0.70 if action != "HOLD" else 0.30,
+            reasoning=f"ta_only arm: bias={ta.bias.value} ADX={ta.adx:.1f}",
+        )
+        return state
+
     # Skip LLM call entirely when TA is NEUTRAL and sentiment is weak — saves ~70% of
     # reasoning cost since sideways markets produce no actionable signal anyway.
     from engines.types import Bias
@@ -157,8 +169,8 @@ async def log_node(state: AgentState) -> AgentState:
         await conn.execute(
             """INSERT INTO agent_decisions
                (symbol, timestamp, ta_bias, sentiment_score, trade_action,
-                signal_confidence, risk_decision, risk_reason, run_mode)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+                signal_confidence, risk_decision, risk_reason, run_mode, decision_arm)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
             state.symbol,
             now,
             state.ta_signal.bias.value if state.ta_signal else None,
@@ -168,6 +180,7 @@ async def log_node(state: AgentState) -> AgentState:
             rd.status if rd else None,
             rd.reason if rd else None,
             state.run_mode,
+            settings.decision_arm,
         )
         # Replayable audit trail (T6): exact prompt + raw LLM response + parsed signal
         # + resulting risk decision. Only written when the LLM reasoning path ran.
@@ -177,8 +190,8 @@ async def log_node(state: AgentState) -> AgentState:
                 """INSERT INTO decision_audit
                    (symbol, timestamp, prompt_hash, prompt, raw_response, model,
                     trade_action, entry, stop_loss, take_profit, signal_confidence,
-                    risk_decision, risk_reason, position_size, leverage, run_mode)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
+                    risk_decision, risk_reason, position_size, leverage, decision_arm, run_mode)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
                 state.symbol, now,
                 a.get("prompt_hash"), a.get("prompt"), a.get("raw_response"), a.get("model"),
                 sig.action if sig else None,
@@ -190,6 +203,7 @@ async def log_node(state: AgentState) -> AgentState:
                 rd.reason if rd else None,
                 rd.position_size if rd else None,
                 rd.leverage if rd else None,
+                settings.decision_arm,
                 state.run_mode,
             )
     return state
