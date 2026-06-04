@@ -156,7 +156,8 @@ crypto-agents/
 │
 ├── execution/               # Eksekusi order & manajemen posisi
 │   ├── order_executor.py    # Market order via ccxt.pro, leverage auto-fit, size cap, kill switch
-│   └── sl_tp_manager.py     # Native algo SL/TP + software-stop backup, position monitor
+│   ├── sl_tp_manager.py     # Native algo SL/TP + software-stop backup, position monitor
+│   └── paper_broker.py      # Virtual broker untuk RUN_MODE=paper (T3)
 │
 ├── ingestion/               # Data ingestion
 │   ├── bootstrap.py         # Pre-load + stale-refetch historical OHLCV ke Redis
@@ -552,8 +553,18 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
   1. `fetch_positions` → `is_open`. Jika **tidak terbuka** → `_finalize_close()` (cancel orders + `_cancel_algo_orders` + record trade + hapus Redis + callback).
   2. Jika `native_protected` → **`pass`** (biar Binance eksekusi di MARK_PRICE; jangan software-close di harga `last` supaya tidak ke-trigger wick lebih awal).
   3. Selain itu → **software stop**: jika `_breached()` (harga tembus SL/TP) → `_market_close()` (reduceOnly) lalu finalize.
+  4. **Paper (T3)**: jika `pos.paper` → `_monitor_paper()` (harga via `fetch_ticker` publik, `_breached`, settle virtual via `PaperBroker`, record trade `run_mode=paper`). **Tidak pernah** memanggil order endpoint nyata.
 - **`_cancel_algo_orders()`** — GET `/fapi/v1/openAlgoOrders` lalu DELETE per `algoId` (bersihkan leg pasangan yang tersisa; `cancel_all_orders` lama tidak menyentuh algo order).
-- **`_record_closed_trade()`** — hitung PnL, insert ke tabel `trades`.
+- **`_record_closed_trade(pos, exit_price, run_mode="live")`** — hitung PnL, insert ke tabel `trades` (di-tag `run_mode` + `decision_arm`).
+
+#### `execution/paper_broker.py` (T3) — Paper-trading virtual broker
+
+`RUN_MODE=paper` menjalankan **jalur keputusan live yang identik** (data + news + LLM + risk gate) tapi **mensimulasikan fill** tanpa menyentuh exchange (tidak punya handle exchange → `create_order` mustahil terpanggil).
+- `open(signal, size, mark_price)` — fill di `mark + slippage`, anchor SL/TP ke fill (seperti live), potong fee taker `0.0004`, simpan posisi Redis (`paper:true`, `native_protected:false`).
+- `settle(pos, exit_level)` — exit di `level + slippage`, kredit PnL net fee ke saldo virtual (`paper:balance`).
+- `apply_funding(pos, mark, rate)` — debit/credit funding satu interval.
+- `account_state(...)` — `AccountState` dari saldo virtual.
+- Dispatch di `main.py` (APPROVE branch) + close di `monitor_position._monitor_paper`. Notifikasi Telegram diberi awalan **`[PAPER]`**. `/status` & `/positions` otomatis menampilkan state paper (baca Redis `position:{symbol}` yang sama).
 
 ### 7.5 Ingestion — WebSocket, News Poller, Data Source
 

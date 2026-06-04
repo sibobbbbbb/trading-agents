@@ -13,6 +13,8 @@ _RESTART_COOLDOWN = 300  # seconds — prevent spam on crash loop
 async def send(text: str) -> None:
     if not settings.telegram_bot_token or not settings.telegram_chat_id:
         return
+    if settings.run_mode == "paper":
+        text = "🧪 <b>[PAPER]</b>\n" + text  # unmistakable paper-mode marker (T3)
     async with httpx.AsyncClient(timeout=5) as client:
         await client.post(
             f"{_BASE}/sendMessage",

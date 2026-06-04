@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     # TA-bias decision, no LLM). Lets us measure whether the LLM layer earns its tokens.
     decision_arm: str = "ta_plus_llm"
 
+    # Run mode (T3): "live" (real orders) | "paper" (virtual broker, real decision path).
+    run_mode: str = "live"
+    paper_initial_balance: float = 1000.0
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

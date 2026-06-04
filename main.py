@@ -16,7 +16,9 @@ from api.telegram import (notify_restart, notify_trade_opened,
 from api.telegram_bot import run_bot
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state, fetch_market_context
+from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
+from backtest.friction import bps_to_frac
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.live_source import LiveDataSource
 from ingestion.news_poller import poll_news
@@ -27,6 +29,10 @@ from store.postgres import create_tables
 from store.redis_client import get_redis
 
 TICK_INTERVAL = 300  # seconds; 1h candles don't change meaningfully per-minute
+
+
+def _paper_slip() -> float:
+    return bps_to_frac(settings.backtest_slippage_bps) if settings.backtest_enable_slippage else 0.0
 
 
 async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:
@@ -52,17 +58,23 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             news.append(await news_queue.get())
 
         macro_flag = await redis.get("agent:macro_flag") or "NORMAL"
-        try:
-            account = await fetch_account_state()
-        except Exception as e:
-            logger.warning("fetch_account_state failed: %s — skipping cycle", e)
-            continue
         pos_raw = await redis.get(f"position:{settings.trading_symbol}")
-        if pos_raw:
-            account.open_positions = 1
-
         streak_raw = await redis.get("agent:loss_streak")
-        account.consecutive_losses = int(streak_raw) if streak_raw else 0
+        streak = int(streak_raw) if streak_raw else 0
+
+        if settings.run_mode == "paper":
+            broker = PaperBroker(redis, _paper_slip(), settings.paper_initial_balance)
+            account = await broker.account_state(
+                open_positions=1 if pos_raw else 0, consecutive_losses=streak)
+        else:
+            try:
+                account = await fetch_account_state()
+            except Exception as e:
+                logger.warning("fetch_account_state failed: %s — skipping cycle", e)
+                continue
+            if pos_raw:
+                account.open_positions = 1
+            account.consecutive_losses = streak
 
         try:
             mkt = await fetch_market_context()
@@ -90,7 +102,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             funding_rate=mkt["funding_rate"],
             open_interest=mkt["open_interest"],
             oi_change_pct=oi_change_pct,
-            run_mode="live",
+            run_mode=settings.run_mode,
         )
 
         with graph_latency_seconds.time():
@@ -126,23 +138,35 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if risk_decision:
             if risk_decision.status == RiskDecisionStatus.APPROVE:
                 sig = trade_signal
-                try:
-                    filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
-                except Exception as e:
-                    logger.error("execute_order failed: %s", e)
-                    await notify_error("execute_order", str(e))
-                    filled = None
-                if filled:
-                    try:
-                        await attach_sl_tp(sig, filled["filled"], filled["average"])
-                    except Exception as e:
-                        logger.error("attach_sl_tp failed: %s", e)
+                if settings.run_mode == "paper":
+                    # Virtual fill — NEVER touches a real order endpoint.
+                    broker = PaperBroker(redis, _paper_slip(), settings.paper_initial_balance)
+                    mark = candles_1h[-1].close
+                    pos = await broker.open(sig, risk_decision.position_size, mark)
                     open_position.set(1)
                     await notify_trade_opened(
                         settings.trading_symbol, sig.action,
-                        sig.entry, sig.stop_loss, sig.take_profit,
+                        pos["entry"], pos["stop_loss"], pos["take_profit"],
                         risk_decision.position_size,
                     )
+                else:
+                    try:
+                        filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
+                    except Exception as e:
+                        logger.error("execute_order failed: %s", e)
+                        await notify_error("execute_order", str(e))
+                        filled = None
+                    if filled:
+                        try:
+                            await attach_sl_tp(sig, filled["filled"], filled["average"])
+                        except Exception as e:
+                            logger.error("attach_sl_tp failed: %s", e)
+                        open_position.set(1)
+                        await notify_trade_opened(
+                            settings.trading_symbol, sig.action,
+                            sig.entry, sig.stop_loss, sig.take_profit,
+                            risk_decision.position_size,
+                        )
             elif risk_decision.status == RiskDecisionStatus.HALT:
                 await notify_halt(risk_decision.reason)
             else:
@@ -177,9 +201,10 @@ async def on_position_close(pos: dict, exit_price: float) -> None:
 async def main() -> None:
     p = settings.active_risk_profile
     logger.info(
-        "Risk profile: %s (max_loss=%.0f%%/trade, max_lev=%dx, max_daily_dd=%.0f%%, "
-        "loss_streak_halt=%d)",
-        settings.risk_profile, p.max_loss_per_trade * 100, p.max_leverage,
+        "Run mode: %s | Decision arm: %s | Risk profile: %s "
+        "(max_loss=%.0f%%/trade, max_lev=%dx, max_daily_dd=%.0f%%, loss_streak_halt=%d)",
+        settings.run_mode.upper(), settings.decision_arm, settings.risk_profile,
+        p.max_loss_per_trade * 100, p.max_leverage,
         p.max_daily_drawdown * 100, p.max_consecutive_losses,
     )
     await create_tables()
