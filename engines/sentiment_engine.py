@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from engines.types import SentimentSignal
 from ingestion.types import NewsItem
-from llm.client import complete
+from llm.client import complete, resolve_model
 from llm.sanitize import wrap_headline
 
 HIGH_RISK_THRESHOLD = -0.85   # only an extreme bearish read flips macro to HIGH_RISK
@@ -18,7 +18,17 @@ class _LLMScore:
     relevance: float  # 0.0 to 1.0
 
 
-async def _score_item(item: NewsItem) -> _LLMScore:
+async def _score_item(item: NewsItem, cache=None) -> _LLMScore:
+    # Reproducible/cheap path (T1): a cache hit (keyed by headline + model) skips the LLM.
+    h = None
+    if cache is not None:
+        from backtest.sentiment_cache import content_hash
+        model = resolve_model("sentiment")
+        h = content_hash(item.title, model)
+        hit = await cache.get(h)
+        if hit is not None:
+            return _LLMScore(score=hit[0], relevance=hit[1])
+
     prompt = (
         "You are a sentiment analyst for HYPE, the native token of Hyperliquid (an on-chain "
         "perpetual-futures DEX). Score ONE headline for its short-term (next 1-24h) impact on "
@@ -42,7 +52,10 @@ async def _score_item(item: NewsItem) -> _LLMScore:
         "market, so rate macro >= 0.5, never 0.\n"
         "  0.0..0.3  Unrelated altcoin / NFT / equities news."
     )
-    return await complete(prompt, _LLMScore, role="sentiment")
+    result = await complete(prompt, _LLMScore, role="sentiment")
+    if cache is not None and h is not None:
+        await cache.set(h, result.score, result.relevance, resolve_model("sentiment"))
+    return result
 
 
 def _conviction_weight(s: _LLMScore) -> float:
@@ -51,12 +64,12 @@ def _conviction_weight(s: _LLMScore) -> float:
     return s.relevance * (0.5 + abs(s.score))
 
 
-async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str) -> SentimentSignal:
+async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str, cache=None) -> SentimentSignal:
     if not news:
         return SentimentSignal(score=0.0, item_count=0)
 
     items = news[:MAX_NEWS_ITEMS]
-    raw = await asyncio.gather(*[_score_item(i) for i in items], return_exceptions=True)
+    raw = await asyncio.gather(*[_score_item(i, cache) for i in items], return_exceptions=True)
     scores = [s for s in raw if isinstance(s, _LLMScore) and s.relevance >= MIN_RELEVANCE]
     if not scores:
         return SentimentSignal(score=0.0, item_count=len(items))

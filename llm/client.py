@@ -153,6 +153,12 @@ def _resolve(role: str, model_override: str | None, key_override: str | None) ->
     return {"model": model, "api_key": key_override or settings.llm_api_key}
 
 
+def resolve_model(role: str = "sentiment") -> str:
+    """Public helper: the model id that `complete()` would use for this role.
+    Used as part of the sentiment cache key so cached scores are model-specific."""
+    return _resolve(role, None, None)["model"]
+
+
 async def complete(
     prompt: str,
     response_format: Type[T],

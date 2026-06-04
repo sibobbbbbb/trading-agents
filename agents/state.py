@@ -68,3 +68,4 @@ class AgentState:
     oi_change_pct: float = 0.0   # % change in OI vs previous cycle
     run_mode: str = "live"        # "live" | "backtest"
     decision_audit: dict | None = None  # prompt + raw LLM response bundle (T6 audit trail)
+    sentiment_cache: object | None = None  # optional SentimentCache for reproducible backtests (T1)

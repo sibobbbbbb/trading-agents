@@ -140,7 +140,9 @@ crypto-agents/
 │   └── telegram_bot.py      # Bot kontrol INBOUND: long-poll /commands (/status /positions /check /halt /resume /close)
 │
 ├── backtest/                # Backtesting engine
-│   ├── data_collector.py    # CLI menarik data historis dari exchange
+│   ├── data_collector.py    # CLI menarik OHLCV + funding history dari exchange
+│   ├── friction.py          # slippage/funding/profit-factor/expectancy/alpha (pure)
+│   ├── sentiment_cache.py   # cache skor sentiment (reproducible backtest)
 │   ├── results.py           # Kalkulasi performa (return, drawdown, Sharpe)
 │   ├── runner.py            # Backtest runner: replay historis melalui graph
 │   └── source.py            # BacktestDataSource (mimik LiveDataSource)
@@ -177,7 +179,7 @@ crypto-agents/
 │   └── close_positions.py   # Market-close semua posisi + hapus record Redis
 │
 ├── store/                   # State & persistence
-│   ├── postgres.py          # asyncpg pool, schema (ohlcv, trades, agent_decisions, decision_audit, backtest_results)
+│   ├── postgres.py          # asyncpg pool, schema (ohlcv, trades, agent_decisions, decision_audit, backtest_results, funding_history, sentiment_cache)
 │   └── redis_client.py      # Redis asyncio client singleton
 │
 ├── tests/                   # Unit tests (pytest + pytest-asyncio)
@@ -673,7 +675,9 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode.
 3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode.
 4. **`decision_audit`** (T6) — jejak replay per keputusan: symbol, timestamp, prompt_hash (sha256), prompt, raw_response, model, trade_action, entry/stop_loss/take_profit, signal_confidence, risk_decision, risk_reason, position_size, leverage, decision_arm (default `ta_plus_llm`, dipakai A/B T7), run_mode. Ditulis oleh `log_node` saat jalur reasoning LLM berjalan.
-5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades.
+5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades, **+ (T1)** buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt, profit_factor, expectancy_usdt.
+6. **`funding_history`** (T1) — symbol, funding_time, funding_rate; UNIQUE `(symbol, funding_time)` (upsert-safe). Diisi `data_collector --funding`.
+7. **`sentiment_cache`** (T1) — content_hash (PK, SHA-256 headline+model), score, relevance, model. Cache skor sentiment agar backtest reproducible & hemat LLM.
 
 ### 7.10 Monitoring — Prometheus Metrics
 
@@ -694,10 +698,19 @@ Endpoint `/metrics` via ASGI mount (`make_asgi_app()`).
 
 **Package:** `backtest/`
 
-- **`runner.py`** — replay historis melalui LangGraph yang **sama** dengan live: load candle dari Postgres, iterasi per candle (cek SL/TP posisi, hitung equity curve, `graph.ainvoke`, buka posisi jika approve & flat, kurangi fee). Fee 0.1%/sisi (0.2% round-trip), initial equity $1000, tanpa news (sentiment netral).
-- **`results.py`** — total return, win rate, max drawdown, Sharpe (annualized √252), total fees.
-- **`data_collector.py`** — CLI tarik OHLCV historis ke Postgres: `python -m backtest.data_collector --symbol BTCUSDT --timeframe 1h --start 2024-01-01 --end 2024-12-31`.
-- **`source.py`** — `BacktestDataSource` (implementasi `DataSource`): `load(timeframe, warmup=210)`, `advance()`, `has_next()`, `get_candles()`.
+- **`runner.py`** — replay historis melalui LangGraph yang **sama** dengan live. Fee 0.1%/sisi (0.2% round-trip), initial equity $1000. **Realisme (T1):**
+  - **No look-ahead** — sinyal dihitung pada candle yang **sudah close**; entry diisi di **open candle berikutnya** (`pending`), lalu SL/TP di-anchor ulang ke harga fill (mirip `attach_sl_tp` live).
+  - **Slippage** — `apply_entry_slippage`/`apply_exit_slippage` (default `BACKTEST_SLIPPAGE_BPS=15`); setiap fill memburuk; akumulasi `total_slippage_usdt`.
+  - **Funding** — `funding_payment` di-debit/credit tiap funding timestamp yang dilewati posisi (long bayar saat rate>0); akumulasi `total_funding_usdt`.
+  - **Sentiment cache** — `PostgresSentimentCache` di-pass ke graph; tanpa arsip berita → log sekali `sentiment=NEUTRAL` dan diperlakukan mode terpisah.
+  - Toggle per-run: `enable_slippage`, `enable_funding`, `slippage_bps` (default dari `config.py`) → fragility bisa diukur (5/15/30 bps).
+- **`friction.py`** — fungsi murni & deterministik: slippage, funding, `profit_factor`, `expectancy`, `alpha`, `bps_to_frac`.
+- **`sentiment_cache.py`** — `InMemorySentimentCache` / `PostgresSentimentCache`, key = SHA-256(headline + model); cache hit melewati LLM (temperature=0).
+- **`results.py`** — total return, **buy-and-hold return + alpha (baseline)**, win rate, max drawdown, Sharpe (√252), total fees, **total funding, total slippage, profit factor, expectancy**.
+- **`data_collector.py`** — CLI:
+  - OHLCV: `python -m backtest.data_collector --symbol BTCUSDT --timeframe 1h --start 2024-01-01 --end 2024-12-31`
+  - Funding (T1): `python -m backtest.data_collector --symbol BTCUSDT --start 2024-01-01 --end 2024-12-31 --funding` → tabel `funding_history`.
+- **`source.py`** — `BacktestDataSource`: `load(timeframe, warmup=210)`, `load_funding()`, `advance()`, `has_next()`, `current_time`, `get_candles()`, `get_news()` (**no look-ahead**: hanya berita ≤ bar saat ini), `funding_between(lo, hi)`.
 
 ---
 

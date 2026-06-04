@@ -3,6 +3,7 @@ import math
 import statistics
 from datetime import datetime
 
+from backtest.friction import profit_factor, expectancy, alpha
 from store.postgres import get_pool
 
 
@@ -38,12 +39,19 @@ async def save_results(
     run_id: str, symbol: str, timeframe: str,
     start: datetime, end: datetime,
     equity_curve: list[dict], trade_log: list[dict],
+    total_funding: float = 0.0,
+    total_slippage: float = 0.0,
+    buyhold_return: float = 0.0,
 ) -> str:
     final_equity = equity_curve[-1]["equity"] if equity_curve else INITIAL_EQUITY
     total_return = (final_equity - INITIAL_EQUITY) / INITIAL_EQUITY
-    wins = [t for t in trade_log if t.get("pnl", 0) > 0]
+    pnls = [t.get("pnl", 0.0) for t in trade_log]
+    wins = [p for p in pnls if p > 0]
     win_rate = len(wins) / len(trade_log) if trade_log else 0.0
     total_fees = sum(t.get("fee", 0) + t.get("entry_fee", 0) for t in trade_log)
+    pf = profit_factor(pnls)
+    exp = expectancy(pnls)
+    a = alpha(total_return, buyhold_return)
 
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -51,11 +59,15 @@ async def save_results(
             """INSERT INTO backtest_results
                (id, symbol, timeframe, start_date, end_date,
                 total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio,
-                total_fees_usdt, total_trades, equity_curve, trade_log)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                total_fees_usdt, total_trades, equity_curve, trade_log,
+                buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt,
+                profit_factor, expectancy_usdt)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)""",
             run_id, symbol, timeframe, start, end,
             _safe(total_return), _safe(win_rate), _safe(_max_drawdown(equity_curve)), _safe(_sharpe(equity_curve)),
             _safe(total_fees), len(trade_log),
             json.dumps(equity_curve), json.dumps(trade_log),
+            _safe(buyhold_return), _safe(a), _safe(total_funding), _safe(total_slippage),
+            _safe(pf), _safe(exp),
         )
     return run_id

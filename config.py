@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     # Switching is explicit (env RISK_PROFILE=...) and logged at startup.
     risk_profile: str = "validation"
 
+    # Backtest realism (T1). Toggles let the impact of each friction be measured.
+    backtest_slippage_bps: float = 15.0     # per-fill slippage in basis points (1 bp = 0.01%)
+    backtest_enable_slippage: bool = True
+    backtest_enable_funding: bool = True
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

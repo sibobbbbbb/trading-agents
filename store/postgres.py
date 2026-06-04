@@ -86,6 +86,30 @@ CREATE TABLE IF NOT EXISTS backtest_results (
     trade_log JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Backtest realism columns (T1). ADD ... IF NOT EXISTS keeps existing DBs migratable.
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS buyhold_return_pct NUMERIC;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS alpha_pct NUMERIC;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS total_funding_usdt NUMERIC;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS total_slippage_usdt NUMERIC;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS profit_factor NUMERIC;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS expectancy_usdt NUMERIC;
+
+-- Historical funding rates for backtest funding accounting (T1).
+CREATE TABLE IF NOT EXISTS funding_history (
+    symbol VARCHAR(20) NOT NULL,
+    funding_time TIMESTAMPTZ NOT NULL,
+    funding_rate NUMERIC NOT NULL,
+    UNIQUE (symbol, funding_time)
+);
+
+-- Sentiment score cache so backtests are reproducible and avoid re-billing the LLM (T1).
+CREATE TABLE IF NOT EXISTS sentiment_cache (
+    content_hash VARCHAR(64) PRIMARY KEY,
+    score NUMERIC NOT NULL,
+    relevance NUMERIC NOT NULL,
+    model VARCHAR(120)
+);
 """
 
 

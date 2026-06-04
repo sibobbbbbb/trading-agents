@@ -21,7 +21,7 @@ async def ta_node(state: AgentState) -> dict:
 
 
 async def sentiment_node(state: AgentState) -> dict:
-    sentiment = await compute_sentiment_signal(state.news, state.macro_flag)
+    sentiment = await compute_sentiment_signal(state.news, state.macro_flag, cache=state.sentiment_cache)
     return {
         "sentiment_signal": sentiment,
         "macro_flag": update_macro_flag(state.macro_flag, sentiment.score),
