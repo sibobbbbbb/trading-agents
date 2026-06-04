@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import logging
 from datetime import datetime, timezone
 
@@ -110,8 +111,9 @@ async def reasoning_node(state: AgentState) -> AgentState:
         "Reason step by step through A,B,C,D, sum to NET, then output the decision."
     )
 
+    audit: dict = {}
     try:
-        result = await complete(prompt, _Output, role="reasoning")
+        result = await complete(prompt, _Output, role="reasoning", audit=audit)
         state.trade_signal = TradeSignal(
             action=result.action,
             entry=result.entry,
@@ -120,6 +122,12 @@ async def reasoning_node(state: AgentState) -> AgentState:
             confidence=result.confidence,
             reasoning=result.reasoning,
         )
+        state.decision_audit = {
+            "prompt": prompt,
+            "prompt_hash": hashlib.sha256(prompt.encode()).hexdigest(),
+            "raw_response": audit.get("raw_response"),
+            "model": audit.get("model"),
+        }
     except Exception as e:
         logger.warning("reasoning_node LLM call failed: %s — defaulting to HOLD", e)
         state.trade_signal = TradeSignal(action="HOLD", reasoning=f"LLM error: {type(e).__name__}")
@@ -142,6 +150,9 @@ async def risk_gate_node(state: AgentState) -> AgentState:
 
 async def log_node(state: AgentState) -> AgentState:
     pool = await get_pool()
+    now = datetime.now(timezone.utc)
+    sig = state.trade_signal
+    rd = state.risk_decision
     async with pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO agent_decisions
@@ -149,15 +160,38 @@ async def log_node(state: AgentState) -> AgentState:
                 signal_confidence, risk_decision, risk_reason, run_mode)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
             state.symbol,
-            datetime.now(timezone.utc),
+            now,
             state.ta_signal.bias.value if state.ta_signal else None,
             state.sentiment_signal.score if state.sentiment_signal else None,
-            state.trade_signal.action if state.trade_signal else None,
-            state.trade_signal.confidence if state.trade_signal else None,
-            state.risk_decision.status if state.risk_decision else None,
-            state.risk_decision.reason if state.risk_decision else None,
+            sig.action if sig else None,
+            sig.confidence if sig else None,
+            rd.status if rd else None,
+            rd.reason if rd else None,
             state.run_mode,
         )
+        # Replayable audit trail (T6): exact prompt + raw LLM response + parsed signal
+        # + resulting risk decision. Only written when the LLM reasoning path ran.
+        if state.decision_audit:
+            a = state.decision_audit
+            await conn.execute(
+                """INSERT INTO decision_audit
+                   (symbol, timestamp, prompt_hash, prompt, raw_response, model,
+                    trade_action, entry, stop_loss, take_profit, signal_confidence,
+                    risk_decision, risk_reason, position_size, leverage, run_mode)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
+                state.symbol, now,
+                a.get("prompt_hash"), a.get("prompt"), a.get("raw_response"), a.get("model"),
+                sig.action if sig else None,
+                sig.entry if sig else None,
+                sig.stop_loss if sig else None,
+                sig.take_profit if sig else None,
+                sig.confidence if sig else None,
+                rd.status if rd else None,
+                rd.reason if rd else None,
+                rd.position_size if rd else None,
+                rd.leverage if rd else None,
+                state.run_mode,
+            )
     return state
 
 

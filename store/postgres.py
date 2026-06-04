@@ -49,6 +49,27 @@ CREATE TABLE IF NOT EXISTS agent_decisions (
     run_mode VARCHAR(20) NOT NULL DEFAULT 'live'
 );
 
+CREATE TABLE IF NOT EXISTS decision_audit (
+    id BIGSERIAL PRIMARY KEY,
+    symbol VARCHAR(20) NOT NULL,
+    timestamp TIMESTAMPTZ NOT NULL,
+    prompt_hash VARCHAR(64),
+    prompt TEXT,
+    raw_response TEXT,
+    model VARCHAR(120),
+    trade_action VARCHAR(20),
+    entry NUMERIC,
+    stop_loss NUMERIC,
+    take_profit NUMERIC,
+    signal_confidence NUMERIC,
+    risk_decision VARCHAR(20),
+    risk_reason TEXT,
+    position_size NUMERIC,
+    leverage INTEGER,
+    decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm',
+    run_mode VARCHAR(20) NOT NULL DEFAULT 'live'
+);
+
 CREATE TABLE IF NOT EXISTS backtest_results (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     symbol VARCHAR(20) NOT NULL,

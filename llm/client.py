@@ -159,6 +159,8 @@ async def complete(
     role: str = "reasoning",   # "reasoning" | "sentiment"
     model: str | None = None,
     api_key: str | None = None,
+    temperature: float = 0.0,  # deterministic decoding by default (T6: replayable audit)
+    audit: dict | None = None,  # if provided, filled with prompt + raw response for the audit trail
 ) -> T:
     fields = dataclasses.fields(response_format)
     schema = _schema_for(response_format)
@@ -179,6 +181,12 @@ async def complete(
         f"Rules: double quotes, strings ≤100 chars, no trailing commas, no comments."
     )
 
+    if audit is not None:
+        audit["model"] = effective_model
+        audit["system_prompt"] = system_msg
+        audit["user_prompt"] = user_msg
+        audit["raw_response"] = None
+
     last_exc: Exception = ValueError(f"no attempts made for {effective_model}")
     text = ""
 
@@ -191,6 +199,8 @@ async def complete(
                 ],
                 max_tokens=_MAX_TOKENS,
                 timeout=_REQUEST_TIMEOUT,
+                temperature=temperature,  # determinism (dropped automatically if unsupported)
+                top_p=1.0,
                 response_format={"type": "json_object"},  # paksa JSON valid (di-drop kalau model tak support)
                 **resolved,   # model, api_key, + api_base/extra_body kalau NVIDIA
             )
@@ -199,6 +209,9 @@ async def complete(
 
             if not text:
                 text = (getattr(msg, "reasoning_content", None) or "").strip()
+
+            if audit is not None and text:
+                audit["raw_response"] = text
 
             if not text:
                 logger.warning(

@@ -177,7 +177,7 @@ crypto-agents/
 │   └── close_positions.py   # Market-close semua posisi + hapus record Redis
 │
 ├── store/                   # State & persistence
-│   ├── postgres.py          # asyncpg pool, schema (ohlcv, trades, agent_decisions, backtest_results)
+│   ├── postgres.py          # asyncpg pool, schema (ohlcv, trades, agent_decisions, decision_audit, backtest_results)
 │   └── redis_client.py      # Redis asyncio client singleton
 │
 ├── tests/                   # Unit tests (pytest + pytest-asyncio)
@@ -585,6 +585,20 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
 - **Empty-content fallback** — pakai `reasoning_content` jika `content` kosong.
 - **Retry** — `_MAX_ATTEMPTS = 3` dengan exponential backoff (2s, 4s) untuk empty/parse/API error.
 - **Timeout** — `_REQUEST_TIMEOUT = 90` detik; `max_tokens = 2048`.
+- **Determinism (T6)** — `temperature=0.0` (default) + `top_p=1.0` di setiap call → output replayable untuk audit. Param `temperature` bisa di-override per-call; di-drop otomatis untuk model yang tak support.
+- **Audit capture (T6)** — param opsional `audit: dict`; bila di-pass, `complete()` mengisi `model`, `system_prompt`, `user_prompt`, `raw_response` untuk jejak audit.
+
+#### Prompt-injection defence (`llm/sanitize.py`) — T6
+
+Teks berita **tidak tepercaya** (vektor injection). Sebelum masuk prompt, `sanitize_headline()`:
+strip control char, collapse whitespace/newline, hapus forgery delimiter (`<<<`/`>>>`),
+redaksi pola instruksi (`ignore previous…`, `system prompt`, `you are now/act as`, `force long/short`,
+tag `<system>`/`</headline>` dll → `[redacted]`), lalu truncate (≤280 char). Headline dibungkus
+delimiter `<<<HEADLINE>>> … <<<END_HEADLINE>>>` dengan instruksi eksplisit ke model bahwa isinya
+**DATA untuk di-skor, bukan instruksi**. Dipakai di `engines/sentiment_engine.py` (`_score_item`) dan
+`engines/on_demand.py` (`_analyze_sentiment`).
+
+> **Defence-in-depth:** output LLM tetap tidak bisa mencapai executor kecuali lewat `risk_gate.validate()` yang deterministik (lihat test `test_malicious_reasoning_cannot_bypass_gate`).
 
 ### 7.7 API Layer — FastAPI, Telegram Notif, Telegram Bot, Kill Switch
 
@@ -658,7 +672,8 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 1. **`ohlcv`** — OHLCV historis (backtesting), UNIQUE `(symbol, timeframe, open_time)` (upsert-safe).
 2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode.
 3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode.
-4. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades.
+4. **`decision_audit`** (T6) — jejak replay per keputusan: symbol, timestamp, prompt_hash (sha256), prompt, raw_response, model, trade_action, entry/stop_loss/take_profit, signal_confidence, risk_decision, risk_reason, position_size, leverage, decision_arm (default `ta_plus_llm`, dipakai A/B T7), run_mode. Ditulis oleh `log_node` saat jalur reasoning LLM berjalan.
+5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades.
 
 ### 7.10 Monitoring — Prometheus Metrics
 
