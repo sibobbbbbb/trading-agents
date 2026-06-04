@@ -42,6 +42,9 @@ async def save_results(
     total_funding: float = 0.0,
     total_slippage: float = 0.0,
     buyhold_return: float = 0.0,
+    fold_index: int | None = None,
+    regime: str | None = None,
+    is_out_of_sample: bool | None = None,
 ) -> str:
     final_equity = equity_curve[-1]["equity"] if equity_curve else INITIAL_EQUITY
     total_return = (final_equity - INITIAL_EQUITY) / INITIAL_EQUITY
@@ -61,13 +64,13 @@ async def save_results(
                 total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio,
                 total_fees_usdt, total_trades, equity_curve, trade_log,
                 buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt,
-                profit_factor, expectancy_usdt)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)""",
+                profit_factor, expectancy_usdt, fold_index, regime, is_out_of_sample)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)""",
             run_id, symbol, timeframe, start, end,
             _safe(total_return), _safe(win_rate), _safe(_max_drawdown(equity_curve)), _safe(_sharpe(equity_curve)),
             _safe(total_fees), len(trade_log),
             json.dumps(equity_curve), json.dumps(trade_log),
             _safe(buyhold_return), _safe(a), _safe(total_funding), _safe(total_slippage),
-            _safe(pf), _safe(exp),
+            _safe(pf), _safe(exp), fold_index, regime, is_out_of_sample,
         )
     return run_id

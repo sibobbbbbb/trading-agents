@@ -95,6 +95,11 @@ ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS total_slippage_usdt NUMERI
 ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS profit_factor NUMERIC;
 ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS expectancy_usdt NUMERIC;
 
+-- Walk-forward OOS columns (T2).
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS fold_index INTEGER;
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS regime VARCHAR(20);
+ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS is_out_of_sample BOOLEAN;
+
 -- Historical funding rates for backtest funding accounting (T1).
 CREATE TABLE IF NOT EXISTS funding_history (
     symbol VARCHAR(20) NOT NULL,

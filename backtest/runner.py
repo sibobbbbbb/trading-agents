@@ -22,6 +22,9 @@ async def run(
     slippage_bps: float | None = None,
     enable_slippage: bool | None = None,
     enable_funding: bool | None = None,
+    fold_index: int | None = None,
+    regime: str | None = None,
+    is_out_of_sample: bool | None = None,
 ) -> str:
     run_id = run_id or str(uuid.uuid4())
     start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
@@ -168,4 +171,5 @@ async def run(
         run_id, symbol, timeframe, start_dt, end_dt, equity_curve, trade_log,
         total_funding=total_funding, total_slippage=total_slippage,
         buyhold_return=buyhold_return,
+        fold_index=fold_index, regime=regime, is_out_of_sample=is_out_of_sample,
     )

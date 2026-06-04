@@ -143,6 +143,7 @@ crypto-agents/
 │   ├── data_collector.py    # CLI menarik OHLCV + funding history dari exchange
 │   ├── friction.py          # slippage/funding/profit-factor/expectancy/alpha (pure)
 │   ├── sentiment_cache.py   # cache skor sentiment (reproducible backtest)
+│   ├── walkforward.py       # walk-forward OOS folds + regime tagging (T2)
 │   ├── results.py           # Kalkulasi performa (return, drawdown, Sharpe)
 │   ├── runner.py            # Backtest runner: replay historis melalui graph
 │   └── source.py            # BacktestDataSource (mimik LiveDataSource)
@@ -675,7 +676,7 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode.
 3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode.
 4. **`decision_audit`** (T6) — jejak replay per keputusan: symbol, timestamp, prompt_hash (sha256), prompt, raw_response, model, trade_action, entry/stop_loss/take_profit, signal_confidence, risk_decision, risk_reason, position_size, leverage, decision_arm (default `ta_plus_llm`, dipakai A/B T7), run_mode. Ditulis oleh `log_node` saat jalur reasoning LLM berjalan.
-5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades, **+ (T1)** buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt, profit_factor, expectancy_usdt.
+5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades, **+ (T1)** buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt, profit_factor, expectancy_usdt, **+ (T2)** fold_index, regime, is_out_of_sample.
 6. **`funding_history`** (T1) — symbol, funding_time, funding_rate; UNIQUE `(symbol, funding_time)` (upsert-safe). Diisi `data_collector --funding`.
 7. **`sentiment_cache`** (T1) — content_hash (PK, SHA-256 headline+model), score, relevance, model. Cache skor sentiment agar backtest reproducible & hemat LLM.
 
@@ -711,6 +712,11 @@ Endpoint `/metrics` via ASGI mount (`make_asgi_app()`).
   - OHLCV: `python -m backtest.data_collector --symbol BTCUSDT --timeframe 1h --start 2024-01-01 --end 2024-12-31`
   - Funding (T1): `python -m backtest.data_collector --symbol BTCUSDT --start 2024-01-01 --end 2024-12-31 --funding` → tabel `funding_history`.
 - **`source.py`** — `BacktestDataSource`: `load(timeframe, warmup=210)`, `load_funding()`, `advance()`, `has_next()`, `current_time`, `get_candles()`, `get_news()` (**no look-ahead**: hanya berita ≤ bar saat ini), `funding_between(lo, hi)`.
+- **`walkforward.py`** (T2) — harness out-of-sample:
+  - `split_folds(start, end, folds)` — expanding-window: segmen pertama = train awal, lalu `folds` test window berurutan & non-overlapping (test selalu setelah train).
+  - `tag_regime(closes)` — label deterministik `trending_up` / `trending_down` / `chop` (mean sepertiga awal vs akhir, robust terhadap osilasi).
+  - `run_walkforward(...)` — jalankan strategi **hanya di test window (OOS)** tiap fold, tag regime per window, simpan baris per-fold ke `backtest_results` (`fold_index`, `regime`, `is_out_of_sample=true`), lalu agregasi mean/stddev return & alpha + breakdown per-regime + jumlah fold beralpha positif.
+  - CLI: `python -m backtest.walkforward --symbol HYPEUSDT --timeframe 1h --start 2024-01-01 --end 2024-12-31 --folds 6`.
 
 ---
 
