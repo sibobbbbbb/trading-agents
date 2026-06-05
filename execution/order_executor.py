@@ -1,10 +1,12 @@
 import asyncio
 import logging
+import time
 
 import ccxt.pro as ccxtpro
 
 from agents.state import TradeSignal, AccountState
 from config import settings
+from execution.orderbook import depth_notional_within, cap_notional_to_depth
 from store.redis_client import get_redis
 
 logger = logging.getLogger(__name__)
@@ -127,21 +129,80 @@ async def execute_order(signal: TradeSignal, position_size: float, leverage: int
         return None
 
     side = "buy" if signal.action == "LONG" else "sell"
+
+    # Order-book depth guard (T5): never push more than book_depth_max_fraction of the
+    # depth available within MAX_ENTRY_DEVIATION; shrink the order or reject outright.
+    try:
+        book = await exchange.fetch_order_book(symbol)
+        levels = book["asks"] if side == "buy" else book["bids"]
+        ref = float(levels[0][0]) if levels else 0.0
+        if ref > 0:
+            depth = depth_notional_within(levels, ref, MAX_ENTRY_DEVIATION, side)
+            intended = position_size * ref
+            allowed, reason = cap_notional_to_depth(intended, depth, settings.book_depth_max_fraction)
+            if reason:
+                logger.error("Order ditolak: %s (depth $%.2f, intended $%.2f)", reason, depth, intended)
+                return None
+            if allowed < intended:
+                new_size = float(exchange.amount_to_precision(symbol, allowed / ref))
+                logger.warning(
+                    "Depth guard: shrink size %.6f -> %.6f (intended $%.2f > %.0f%% of depth $%.2f, "
+                    "est. slippage if forced ~%.0f bps)",
+                    position_size, new_size, intended, settings.book_depth_max_fraction * 100,
+                    depth, (intended / depth) * 100 if depth else 0,
+                )
+                position_size = new_size
+                if position_size <= 0:
+                    logger.error("Size 0 setelah depth guard — order dibatalkan")
+                    return None
+    except Exception as e:
+        logger.warning("Depth guard dilewati (%s) — lanjut tanpa guard", e)
+
     for attempt in range(MAX_RETRIES):
         try:
-            order = await exchange.create_market_order(
-                symbol, side, position_size,
-                params={"reduceOnly": False},
-            )
-            for _ in range(10):
-                status = await exchange.fetch_order(order["id"], symbol)
-                if status["status"] == "closed":
-                    return status
-                await asyncio.sleep(1)
+            filled = await _place_entry(exchange, symbol, side, position_size)
+            if filled:
+                return filled
         except Exception:
             if attempt == MAX_RETRIES - 1:
                 raise
             await asyncio.sleep(2 ** attempt)
+    return None
+
+
+async def _place_entry(exchange: ccxtpro.Exchange, symbol: str, side: str, size: float) -> dict | None:
+    """Place the entry order. ENTRY_ORDER_TYPE=limit_postonly tries a maker (post-only)
+    limit at the top of book with a short timeout, then falls back to market on non-fill.
+    Default is market."""
+    if settings.entry_order_type == "limit_postonly":
+        try:
+            book = await exchange.fetch_order_book(symbol)
+            # Join the near side so the order is post-only (maker): buy at best bid, sell at best ask.
+            px = float(book["bids"][0][0]) if side == "buy" else float(book["asks"][0][0])
+            order = await exchange.create_order(
+                symbol, "limit", side, size, px, {"postOnly": True, "reduceOnly": False},
+            )
+            deadline = time.time() + settings.entry_limit_timeout_seconds
+            while time.time() < deadline:
+                st = await exchange.fetch_order(order["id"], symbol)
+                if st["status"] == "closed":
+                    return st
+                await asyncio.sleep(1)
+            try:
+                await exchange.cancel_order(order["id"], symbol)
+            except Exception:
+                pass
+            logger.info("post-only limit tidak terisi dalam %.0fs — fallback ke market",
+                        settings.entry_limit_timeout_seconds)
+        except Exception as e:
+            logger.warning("maker entry gagal (%s) — fallback ke market", e)
+
+    order = await exchange.create_market_order(symbol, side, size, params={"reduceOnly": False})
+    for _ in range(10):
+        st = await exchange.fetch_order(order["id"], symbol)
+        if st["status"] == "closed":
+            return st
+        await asyncio.sleep(1)
     return None
 
 
@@ -210,6 +271,20 @@ async def close_all_positions() -> list[dict]:
 
     await redis.delete(f"position:{settings.trading_symbol}")
     return results
+
+
+async def fetch_funding_paid(symbol: str, since_ms: int) -> float:
+    """Funding paid by the position since `since_ms` (T5). Positive = net cost (equity
+    down), negative = net received. ccxt funding history 'amount' is the income to the
+    account (positive = received), so cost = -sum(amount). Degrades to 0.0 on failure."""
+    exchange = await get_exchange()
+    try:
+        rows = await exchange.fetch_funding_history(symbol, since=since_ms)
+        received = sum(float(r.get("amount") or 0.0) for r in rows)
+        return -received
+    except Exception as e:
+        logger.warning("fetch_funding_paid gagal (%s) — asumsi 0", e)
+        return 0.0
 
 
 async def fetch_market_context() -> dict:

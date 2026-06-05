@@ -320,19 +320,34 @@ async def _monitor_paper(redis, pos: dict, on_close_callback) -> None:
 
 
 async def _record_closed_trade(pos: dict, exit_price: float, run_mode: str = "live") -> None:
+    from execution.orderbook import net_pnl_with_funding
+
     entry, size = pos["entry"], pos["size"]
-    pnl = (exit_price - entry) * size if pos["action"] == "LONG" else (entry - exit_price) * size
+    gross = (exit_price - entry) * size if pos["action"] == "LONG" else (entry - exit_price) * size
+
+    # Funding attribution (T5): net realised PnL of funding paid over the holding period.
+    funding_paid = 0.0
+    if run_mode == "live":
+        from execution.order_executor import fetch_funding_paid
+        try:
+            since_ms = int(datetime.fromisoformat(pos["entry_time"]).timestamp() * 1000)
+            funding_paid = await fetch_funding_paid(settings.trading_symbol, since_ms)
+        except Exception as e:
+            logger.warning("funding attribution gagal: %s", e)
+
+    pnl = net_pnl_with_funding(gross, funding_paid)
     pnl_pct = pnl / (entry * size)
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO trades
                (symbol, direction, entry_price, exit_price, stop_loss, take_profit,
-                position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode, decision_arm)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode,
+                decision_arm, funding_usdt)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
             settings.trading_symbol, pos["action"],
             entry, exit_price, pos["stop_loss"], pos["take_profit"],
             size, pnl, pnl_pct,
             datetime.fromisoformat(pos["entry_time"]),
-            datetime.now(timezone.utc), run_mode, settings.decision_arm,
+            datetime.now(timezone.utc), run_mode, settings.decision_arm, funding_paid,
         )

@@ -104,6 +104,9 @@ ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS is_out_of_sample BOOLEAN;
 ALTER TABLE trades ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
 ALTER TABLE agent_decisions ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
 
+-- Funding attribution on realised PnL (T5).
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS funding_usdt NUMERIC;
+
 -- Historical funding rates for backtest funding accounting (T1).
 CREATE TABLE IF NOT EXISTS funding_history (
     symbol VARCHAR(20) NOT NULL,

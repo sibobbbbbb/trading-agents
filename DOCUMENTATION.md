@@ -157,7 +157,8 @@ crypto-agents/
 ├── execution/               # Eksekusi order & manajemen posisi
 │   ├── order_executor.py    # Market order via ccxt.pro, leverage auto-fit, size cap, kill switch
 │   ├── sl_tp_manager.py     # Native algo SL/TP + software-stop backup, position monitor
-│   └── paper_broker.py      # Virtual broker untuk RUN_MODE=paper (T3)
+│   ├── paper_broker.py      # Virtual broker untuk RUN_MODE=paper (T3)
+│   └── orderbook.py         # Depth guard + funding-net PnL (pure, T5)
 │
 ├── ingestion/               # Data ingestion
 │   ├── bootstrap.py         # Pre-load + stale-refetch historical OHLCV ke Redis
@@ -531,9 +532,11 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
   1. **Stale-price guard** (`MAX_ENTRY_DEVIATION = 0.03`): batal jika `signal.entry` melenceng > 3% dari harga live (candle stale).
   2. **`_apply_leverage()`** — set leverage seandal mungkin (`requested → max_symbol → 5 → 3 → 1`) dan **kembalikan leverage yang BENAR-BENAR aktif** (Binance kadang menolak plafon simbol, mis. HYPE maks 5x). Mencegah `-2019 insufficient margin`.
   3. **Size cap** — batasi `position_size` ke `free * 0.90 (MARGIN_BUFFER) * actual_leverage / entry`. Capping hanya mengecilkan → max-loss tetap ≤ target.
-  4. Market order (`reduceOnly=False`) dengan retry 3× (exponential backoff), poll status hingga `closed` (10 detik).
+  4. **Order-book depth guard (T5)** — `fetch_order_book`; notional yang dimaksud tidak boleh > `BOOK_DEPTH_MAX_FRACTION` (default 0.10) dari depth dalam band `MAX_ENTRY_DEVIATION`. Lebih → **shrink** size (log estimasi slippage); depth nol → **REJECT** `insufficient book depth`. Murni di `execution/orderbook.py` (`depth_notional_within`, `cap_notional_to_depth`).
+  5. **Entry order (T5)** — `_place_entry`: `ENTRY_ORDER_TYPE=market` (default) atau `limit_postonly` (maker post-only di top-of-book, timeout `ENTRY_LIMIT_TIMEOUT_SECONDS`, **fallback market** kalau tak terisi). Retry 3× exponential backoff, poll `closed`.
 - **`fetch_account_state()`** — balance USDT + jumlah posisi terbuka + `exchange_min_notional`.
 - **`fetch_market_context()`** — funding rate + open interest (gagal → 0.0, tidak pernah memblok siklus).
+- **`fetch_funding_paid(symbol, since_ms)`** (T5) — total funding dibayar sejak `since_ms` (cost = `-Σ amount` dari `fetch_funding_history`); degrade ke 0.0 jika gagal. Dipakai untuk PnL net funding.
 - **`close_all_positions()`** — market-close (reduceOnly) semua posisi + hapus Redis key. Dipakai `/close` & script.
 
 #### `execution/sl_tp_manager.py`
@@ -555,7 +558,7 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
   3. Selain itu → **software stop**: jika `_breached()` (harga tembus SL/TP) → `_market_close()` (reduceOnly) lalu finalize.
   4. **Paper (T3)**: jika `pos.paper` → `_monitor_paper()` (harga via `fetch_ticker` publik, `_breached`, settle virtual via `PaperBroker`, record trade `run_mode=paper`). **Tidak pernah** memanggil order endpoint nyata.
 - **`_cancel_algo_orders()`** — GET `/fapi/v1/openAlgoOrders` lalu DELETE per `algoId` (bersihkan leg pasangan yang tersisa; `cancel_all_orders` lama tidak menyentuh algo order).
-- **`_record_closed_trade(pos, exit_price, run_mode="live")`** — hitung PnL, insert ke tabel `trades` (di-tag `run_mode` + `decision_arm`).
+- **`_record_closed_trade(pos, exit_price, run_mode="live")`** — hitung gross PnL, lalu **net funding (T5)**: `pnl_usdt = gross - funding_paid` (live: `fetch_funding_paid` selama holding period; paper: 0). Insert ke `trades` (di-tag `run_mode`, `decision_arm`, `funding_usdt`).
 
 #### `execution/paper_broker.py` (T3) — Paper-trading virtual broker
 
@@ -684,7 +687,7 @@ asyncpg pool singleton. `get_pool()`, `close_pool()`, `create_tables()`.
 **Tables:**
 
 1. **`ohlcv`** — OHLCV historis (backtesting), UNIQUE `(symbol, timeframe, open_time)` (upsert-safe).
-2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt, pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode, **decision_arm (T7)**.
+2. **`trades`** — symbol, direction, entry/exit_price, stop_loss, take_profit, position_size, pnl_usdt (**net funding, T5**), pnl_pct, entry_time, exit_time, exit_reason, signal_confidence, risk_reason, run_mode, **decision_arm (T7)**, **funding_usdt (T5)**.
 3. **`agent_decisions`** — symbol, timestamp, ta_bias, sentiment_score, trade_action, signal_confidence, risk_decision, risk_reason, run_mode, **decision_arm (T7)**.
 4. **`decision_audit`** (T6) — jejak replay per keputusan: symbol, timestamp, prompt_hash (sha256), prompt, raw_response, model, trade_action, entry/stop_loss/take_profit, signal_confidence, risk_decision, risk_reason, position_size, leverage, decision_arm (default `ta_plus_llm`, dipakai A/B T7), run_mode. Ditulis oleh `log_node` saat jalur reasoning LLM berjalan.
 5. **`backtest_results`** — equity_curve (JSONB), trade_log (JSONB), total_return_pct, win_rate, max_drawdown_pct, sharpe_ratio, total_fees_usdt, total_trades, **+ (T1)** buyhold_return_pct, alpha_pct, total_funding_usdt, total_slippage_usdt, profit_factor, expectancy_usdt, **+ (T2)** fold_index, regime, is_out_of_sample.

@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     run_mode: str = "live"
     paper_initial_balance: float = 1000.0
 
+    # Live execution friction (T5).
+    book_depth_max_fraction: float = 0.10   # order notional <= this fraction of book depth within MAX_ENTRY_DEVIATION
+    entry_order_type: str = "market"         # "market" | "limit_postonly" (maker entry, falls back to market)
+    entry_limit_timeout_seconds: float = 10.0  # post-only limit wait before market fallback
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])
