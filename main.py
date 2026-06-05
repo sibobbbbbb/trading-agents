@@ -50,8 +50,21 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         # Mencegah TA menganalisa harga lama lalu order dengan entry/SL/TP melenceng.
         last_age = (datetime.now(timezone.utc) - candles_1h[-1].open_time).total_seconds()
         if last_age > 3 * 3600:
-            logger.warning("Candle 1h stale (%.0f menit) — skip cycle", last_age / 60)
-            continue
+            logger.warning(
+                "Candle 1h stale (%.0f menit) — WS belum reconnect, coba REST bootstrap fallback",
+                last_age / 60,
+            )
+            try:
+                await bootstrap_ohlcv(settings.trading_symbol, ["1h"], limit=250)
+                candles_1h = await source.get_candles(settings.trading_symbol, "1h", 250)
+                if candles_1h:
+                    last_age = (datetime.now(timezone.utc) - candles_1h[-1].open_time).total_seconds()
+            except Exception as e:
+                logger.warning("REST bootstrap fallback gagal: %s", e)
+            if last_age > 3 * 3600:
+                logger.warning("Candle masih stale setelah REST fallback — skip cycle")
+                continue
+            logger.info("REST fallback berhasil — candle segar, lanjut cycle")
 
         news: list = []
         while not news_queue.empty():
