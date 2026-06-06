@@ -65,6 +65,22 @@ def validate(
     leverage      = max(1, int(min(safe_leverage, profile.max_leverage)))
     margin        = notional / leverage
 
+    # Balance constraint: clamp notional so margin+fees fit within 90% of available
+    # balance. On micro accounts the risk-formula often produces a notional larger than
+    # the account can collateralise. Clamping is safe: actual SL-loss <= max_loss_usd.
+    _fee_rate = 0.002  # 0.1% open + 0.1% close taker (conservative estimate)
+    max_notional_from_balance = (
+        account.available_balance_usdt * 0.90 / (1.0 / leverage + _fee_rate)
+    )
+    if notional > max_notional_from_balance:
+        logger.info(
+            "Position notional %.2f capped to %.2f (balance constraint)",
+            notional, max_notional_from_balance,
+        )
+        notional = max_notional_from_balance
+        position_size = notional / signal.entry
+        margin = notional / leverage
+
     # Min-notional reality check. Under a conservative profile, 1%-of-equity sizing
     # on a small account can fall below the exchange minimum. Do NOT silently inflate
     # risk to clear the minimum — REJECT and surface the real constraint
@@ -79,15 +95,6 @@ def validate(
         return RiskDecision.reject(
             f"position too small for min notional at {profile.max_loss_per_trade:.0%} risk "
             f"— capital too small for this pair (notional {notional:.2f} < min {min_notional:.2f})"
-        )
-
-    # Gabungkan margin + fee taker (0.04% open + 0.04% close), pakai 90% buffer
-    # supaya ada ruang untuk maintenance margin dan rounding Binance.
-    fee_estimate = notional * 0.002
-    required = margin + fee_estimate
-    if required > account.available_balance_usdt * 0.90:
-        return RiskDecision.reject(
-            f"Margin+fee {required:.2f} exceeds 90% of available {account.available_balance_usdt:.2f}"
         )
 
     return RiskDecision.approve(position_size=position_size, leverage=leverage)

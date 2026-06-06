@@ -77,13 +77,19 @@ def test_max_loss_is_fixed_fraction_of_equity():
     assert d.position_size * stop_distance == pytest.approx(acc.total_equity_usdt * 0.10)
 
 
-def test_reject_when_margin_exceeds_available():
-    # tight 1% stop -> huge notional, leverage capped at 10 -> margin > available
+def test_balance_clamp_approves_with_reduced_position():
+    # tight 1% stop -> unclamped notional 10000 > balance constraint -> clamped and APPROVE
     acc = _account(total_equity_usdt=1000.0, available_balance_usdt=500.0)
     d = validate(_signal(entry=50000.0, stop_loss=49500.0, take_profit=51500.0),
                  acc, profile=AGGRESSIVE)
-    assert d.status == RiskDecisionStatus.REJECT
-    assert "Margin" in d.reason
+    assert d.status == RiskDecisionStatus.APPROVE
+    # Unclamped position_size would be 0.2 BTC; clamped must be smaller
+    assert d.position_size < 0.2
+    # Verify resulting margin+fees fit within 90% of available balance
+    notional = d.position_size * 50000
+    margin = notional / d.leverage
+    fees = notional * 0.002
+    assert margin + fees <= 500 * 0.90 + 0.01
 
 
 # ── Risk profiles (T4) ─────────────────────────────────────────────────────────
