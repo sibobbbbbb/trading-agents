@@ -18,4 +18,11 @@ edge_win_rate = Gauge("agent_edge_win_rate", "Win rate (0..1)", ["arm", "run_mod
 edge_avg_r = Gauge("agent_edge_avg_r", "Average R multiple", ["arm", "run_mode"])
 edge_total_trades = Gauge("agent_edge_total_trades", "Closed trade count", ["arm", "run_mode"])
 
+# External advisory context (FinceptTerminal-inspired): HyperLiquid venue positioning,
+# realised volatility, and parametric VaR. Surfaced for Grafana; do not gate orders.
+hl_funding_spread_gauge = Gauge("agent_hl_funding_spread", "HyperLiquid minus Binance funding rate")
+hl_open_interest_gauge = Gauge("agent_hl_open_interest", "HYPE open interest on HyperLiquid")
+realized_vol_gauge = Gauge("agent_realized_vol_annual", "Annualised realised volatility of 1h closes")
+var_95_gauge = Gauge("agent_var_95", "95% parametric VaR (per-1h loss fraction)")
+
 metrics_app = make_asgi_app()

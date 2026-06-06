@@ -69,3 +69,11 @@ class AgentState:
     run_mode: str = "live"        # "live" | "backtest"
     decision_audit: dict | None = None  # prompt + raw LLM response bundle (T6 audit trail)
     sentiment_cache: object | None = None  # optional SentimentCache for reproducible backtests (T1)
+    # External advisory context (FinceptTerminal-inspired). Never gates an order; only
+    # informs the reasoning prompt and metrics.
+    hl_funding_rate: float = 0.0   # HYPE funding on HyperLiquid's own DEX
+    hl_open_interest: float = 0.0  # HYPE open interest on HyperLiquid
+    hl_funding_spread: float = 0.0 # HL funding minus Binance funding (venue positioning skew)
+    macro_regime: str = "NEUTRAL"  # FRED-derived: "RISK_ON" | "RISK_OFF" | "NEUTRAL"
+    realized_vol: float = 0.0      # annualised realised volatility of 1h closes
+    var_95: float = 0.0            # 95% parametric VaR (per-1h loss fraction)

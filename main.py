@@ -20,11 +20,16 @@ from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from backtest.friction import bps_to_frac
 from ingestion.bootstrap import bootstrap_ohlcv
+from ingestion.fred import fetch_macro_regime
+from ingestion.hyperliquid import coin_from_symbol, fetch_hyperliquid_context, funding_spread
 from ingestion.live_source import LiveDataSource
 from ingestion.news_poller import poll_news
 from ingestion.ws_client import run_ws_client
 from monitoring.metrics import (signals_total, risk_rejections_total,
-                                 open_position, equity_usdt, graph_latency_seconds)
+                                 open_position, equity_usdt, graph_latency_seconds,
+                                 hl_funding_spread_gauge, hl_open_interest_gauge,
+                                 realized_vol_gauge, var_95_gauge)
+from risk.volatility import log_returns, parametric_var, realized_volatility
 from store.postgres import create_tables
 from store.redis_client import get_redis
 
@@ -33,6 +38,22 @@ TICK_INTERVAL = 300  # seconds; 1h candles don't change meaningfully per-minute
 
 def _paper_slip() -> float:
     return bps_to_frac(settings.backtest_slippage_bps) if settings.backtest_enable_slippage else 0.0
+
+
+async def _get_macro_regime(redis) -> str:
+    """FRED macro regime, cached in Redis (FRED data is daily so we refresh every
+    settings.fred_refresh_seconds). Degrades to NEUTRAL on any failure / no API key."""
+    cached = await redis.get("market:macro_regime")
+    if cached:
+        return cached
+    regime = "NEUTRAL"
+    try:
+        res = await fetch_macro_regime(settings.fred_api_key)
+        regime = res.get("regime", "NEUTRAL")
+    except Exception as e:
+        logger.warning("macro regime fetch failed: %s — NEUTRAL", e)
+    await redis.setex("market:macro_regime", settings.fred_refresh_seconds, regime)
+    return regime
 
 
 async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:
@@ -106,6 +127,22 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         if mkt["open_interest"] > 0:
             await redis.set("market:prev_oi", mkt["open_interest"])
 
+        # External advisory context (FinceptTerminal-inspired): HyperLiquid venue
+        # positioning, FRED macro regime, and realised vol / VaR from the 1h closes.
+        # All degrade safely and only inform reasoning — they never gate an order.
+        hl = {"funding_rate": 0.0, "open_interest": 0.0, "mark_price": 0.0}
+        if settings.hyperliquid_enabled:
+            hl = await fetch_hyperliquid_context(coin_from_symbol(settings.trading_symbol))
+        hl_spread = funding_spread(hl["funding_rate"], mkt["funding_rate"])
+        macro_regime = await _get_macro_regime(redis)
+        closes = [c.close for c in candles_1h]
+        rvol = realized_volatility(closes)
+        var95 = parametric_var(log_returns(closes), confidence=0.95)
+        hl_funding_spread_gauge.set(hl_spread)
+        hl_open_interest_gauge.set(hl["open_interest"])
+        realized_vol_gauge.set(rvol)
+        var_95_gauge.set(var95)
+
         state = AgentState(
             symbol=settings.trading_symbol,
             candles_1h=candles_1h,
@@ -116,6 +153,12 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             open_interest=mkt["open_interest"],
             oi_change_pct=oi_change_pct,
             run_mode=settings.run_mode,
+            hl_funding_rate=hl["funding_rate"],
+            hl_open_interest=hl["open_interest"],
+            hl_funding_spread=hl_spread,
+            macro_regime=macro_regime,
+            realized_vol=rvol,
+            var_95=var95,
         )
 
         with graph_latency_seconds.time():

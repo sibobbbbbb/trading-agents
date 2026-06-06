@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     entry_order_type: str = "market"         # "market" | "limit_postonly" (maker entry, falls back to market)
     entry_limit_timeout_seconds: float = 10.0  # post-only limit wait before market fallback
 
+    # External context signals (FinceptTerminal-inspired). All advisory — fed into the
+    # reasoning prompt and metrics, never gating an order on their own.
+    hyperliquid_enabled: bool = True         # pull HYPE funding/OI from HyperLiquid's own DEX
+    fred_api_key: str = ""                    # free key from https://fred.stlouisfed.org/docs/api/api_key.html ("" = skip)
+    fred_refresh_seconds: int = 21600        # macro regime cache TTL (FRED data is daily; 6h)
+    vol_target_annual: float = 0.80          # vol-targeting reference (annualised) for advisory sizing fraction
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

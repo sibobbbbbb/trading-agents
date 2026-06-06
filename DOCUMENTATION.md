@@ -300,6 +300,12 @@ Semua konfigurasi via file `.env` (atau environment variables), divalidasi oleh 
 | `NEWS_POLL_INTERVAL_SECONDS` | Tidak | `300` | Interval polling berita (detik) |
 | `FUTURES_LEVERAGE` | Tidak | `3` | Leverage diminta (di-auto-fit oleh risk gate/executor) |
 | `FUTURES_MARGIN_MODE` | Tidak | `isolated` | `isolated` \| `cross` |
+| `HYPERLIQUID_ENABLED` | Tidak | `true` | Tarik funding/OI HYPE dari DEX HyperLiquid (advisory) |
+| `FRED_API_KEY` | Tidak | — | Key gratis FRED untuk macro regime (kosong → `NEUTRAL`, tanpa HTTP) |
+| `FRED_REFRESH_SECONDS` | Tidak | `21600` | TTL cache macro regime (FRED harian; default 6 jam) |
+| `VOL_TARGET_ANNUAL` | Tidak | `0.80` | Referensi vol-targeting (annualised) untuk fraction sizing advisory |
+
+> **Konteks eksternal (advisory) bersifat opsional** — semua degrade aman ke default kalau API/HTTP gagal, dan **tidak pernah** memblok order. HyperLiquid & vol/VaR aktif tanpa konfigurasi; FRED butuh `FRED_API_KEY` (gratis).
 
 ### Model Routing (`llm/client.py`)
 
@@ -355,12 +361,16 @@ Per siklus:
 5. Fetch account state via `fetch_account_state()` — **skip + warning** jika gagal.
 6. Cek posisi terbuka via Redis (`position:{symbol}`) → set `account.open_positions = 1`.
 7. Fetch `funding_rate` + `open_interest` via `fetch_market_context()` (gagal → 0.0), hitung `oi_change_pct` vs `market:prev_oi`.
-8. Bangun `AgentState`, jalankan `graph.ainvoke(state)` (latency diukur Prometheus).
-9. Parse hasil (handle dict vs dataclass LangGraph 0.2.x), log `cycle: action=… confidence=… risk=… | ta_bias=… sentiment=…`.
-10. Kirim `notify_decision()` jika ada trade_signal + risk_decision (HOLD+non-APPROVE → silent).
-11. **APPROVE:** `execute_order()` → jika fill berhasil `attach_sl_tp()` → `notify_trade_opened()`.
-12. **HALT:** `notify_halt()`. **REJECT:** increment `risk_rejections_total`.
-13. Update `equity_usdt` Gauge.
+8. **Konteks eksternal advisory (FinceptTerminal-inspired)** — semua degrade-safe, **tidak pernah** memblok order, hanya menyuap reasoning + metrics:
+   - **HyperLiquid** (`fetch_hyperliquid_context`) — funding & open interest HYPE di DEX HyperLiquid; `hl_funding_spread = HL − Binance funding` (skew positioning antar-venue).
+   - **FRED macro** (`_get_macro_regime`, cache Redis `market:macro_regime` TTL `FRED_REFRESH_SECONDS`) — `RISK_ON`/`RISK_OFF`/`NEUTRAL` dari arah Fed Funds (DFF). Tanpa `FRED_API_KEY` → `NEUTRAL` tanpa HTTP.
+   - **Volatilitas** (`risk/volatility.py`) — `realized_vol` (annualised) + `var_95` (parametric VaR 1h) dari closes 1h. Set Gauge `agent_hl_funding_spread`, `agent_hl_open_interest`, `agent_realized_vol_annual`, `agent_var_95`.
+9. Bangun `AgentState` (termasuk field advisory di atas), jalankan `graph.ainvoke(state)` (latency diukur Prometheus).
+10. Parse hasil (handle dict vs dataclass LangGraph 0.2.x), log `cycle: action=… confidence=… risk=… | ta_bias=… sentiment=…`.
+11. Kirim `notify_decision()` jika ada trade_signal + risk_decision (HOLD+non-APPROVE → silent).
+12. **APPROVE:** `execute_order()` → jika fill berhasil `attach_sl_tp()` → `notify_trade_opened()`.
+13. **HALT:** `notify_halt()`. **REJECT:** increment `risk_rejections_total`.
+14. Update `equity_usdt` Gauge.
 
 ### Concurrency Model
 
@@ -522,6 +532,13 @@ Profil dipilih lewat env `RISK_PROFILE` (default `validation`) dan **di-log saat
 
 Lolos → `RiskDecision.approve(position_size, leverage)`.
 
+#### `risk/volatility.py` *(layer advisory — TERPISAH dari risk gate)*
+
+Statistik volatilitas & VaR, **sengaja terpisah** dari `risk_gate.py` agar gate tetap kecil, deterministik, non-bypassable. Output hanya **menginformasikan** prompt reasoning + metrics, tidak pernah diam-diam mengubah limit keras gate.
+
+- `log_returns(closes)`, `realized_volatility(closes, periods_per_year=8760)` (annualised; default 1h → 24×365), `parametric_var(returns, confidence)` (Gaussian VaR = `-(mean - z*std)`, z untuk 0.90/0.95/0.99), `historical_var(returns, confidence)` (loss empiris di ekor `(1-c)`), `vol_target_fraction(realized, target, max)` (multiplier exposure = `target/realized`, dibatasi `max`, hanya bisa **de-risk**).
+- **QuantLib** (`requirements.txt`, `QuantLib==1.36`) dipakai untuk mean/std (`IncrementalStatistics`) saat terpasang; **fallback stdlib** otomatis bila tidak ada (test & dev tetap hijau tanpa wheel berat). Rumus VaR didefinisikan eksplisit di modul ini agar perilaku tidak bergantung versi backend.
+
 ### 7.4 Execution — Order Executor & SL/TP Manager
 
 #### `execution/order_executor.py`
@@ -573,7 +590,8 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
 
 #### `ingestion/ws_client.py`
 - Binance WebSocket via `ccxt.pro.watch_ohlcv()`, subscribe **1m** dan **1h**.
-- Simpan candle **yang sudah tertutup** ke Redis, rolling window (`ltrim`, maks ~500). Auto-reconnect 5 detik.
+- Simpan candle **yang sudah tertutup** ke Redis, rolling window (`ltrim`, maks ~500).
+- **Auto-reconnect tahan silent-drop**: tiap `watch_ohlcv` dibungkus `asyncio.wait_for(timeout=120s)` — kalau 2 menit tanpa data (TCP putus tanpa close-frame) → reconnect. Exchange **dibuat ulang** tiap reconnect (buang state ccxt.pro basi); exponential backoff 5→60s pada error keras. (`main.py` juga punya REST `bootstrap_ohlcv` fallback saat candle stale agar siklus tetap jalan walau WS sedang down.)
 
 #### `ingestion/news_poller.py`
 - Poll 3 RSS feed tiap `NEWS_POLL_INTERVAL_SECONDS`: CoinDesk, CoinTelegraph, Decrypt.
@@ -590,6 +608,14 @@ Lolos → `RiskDecision.approve(position_size, leverage)`.
 
 #### `ingestion/types.py`
 - `OHLCV`, `NewsItem` dataclass + `DataSource` Protocol (polimorfisme Live vs Backtest).
+
+#### `ingestion/hyperliquid.py` *(konteks eksternal advisory)*
+- HYPE adalah token native HyperLiquid, jadi aktivitas di DEX-nya sendiri menggerakkan harga. `fetch_hyperliquid_context(coin)` POST `/info metaAndAssetCtxs` (read-only publik) → funding, open interest, mark price; degrade ke 0 saat gagal.
+- Pure: `coin_from_symbol("HYPEUSDT") → "HYPE"`, `parse_asset_context(meta, ctxs, coin)`, `funding_spread(hl, binance)` (spread = HL − Binance, positif = crowd HL lebih long → risiko squeeze long).
+
+#### `ingestion/fred.py` *(konteks eksternal advisory)*
+- Macro regime risk-on/risk-off dari Fed Funds Rate (FRED series `DFF`). `fetch_macro_regime(api_key)` → `{regime, fed_funds, fed_funds_prev}`; tanpa key → `NEUTRAL` tanpa HTTP.
+- Pure: `latest_two_values(observations)` (skip marker `.`), `classify_rate_regime(latest, prev, threshold)` (naik > threshold → `RISK_OFF`, turun → `RISK_ON`, else `NEUTRAL`).
 
 ### 7.6 LLM Client
 
