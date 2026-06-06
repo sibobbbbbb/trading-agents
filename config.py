@@ -34,6 +34,16 @@ RISK_PROFILES: dict[str, "RiskProfile"] = {
         max_leverage=10,
         min_risk_reward=2.0,
     ),
+    # For accounts < $20: risk% raised so position clears exchange min-notional,
+    # leverage kept at 3x (same as validation — no extra liquidation risk).
+    # max_daily_drawdown=0.50 reflects user's explicit acceptance of total loss.
+    "micro": RiskProfile(
+        max_loss_per_trade=0.15,
+        max_daily_drawdown=0.50,
+        max_leverage=3,
+        min_risk_reward=2.0,
+        max_consecutive_losses=3,
+    ),
 }
 
 
