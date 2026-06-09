@@ -115,6 +115,11 @@ class Settings(BaseSettings):
     fred_refresh_seconds: int = 21600        # macro regime cache TTL (FRED data is daily; 6h)
     vol_target_annual: float = 0.80          # vol-targeting reference (annualised) for advisory sizing fraction
 
+    # Crypto Fear & Greed Index (OPP-2) — free, no key. Contrarian macro-sentiment read
+    # for the reasoning prompt + metrics. Advisory only; never gates an order.
+    fear_greed_enabled: bool = True
+    fear_greed_refresh_seconds: int = 3600   # index updates ~daily; cache hourly
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

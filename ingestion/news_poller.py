@@ -16,6 +16,11 @@ RSS_FEEDS = [
     "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml",
     "https://cointelegraph.com/rss",
     "https://decrypt.co/feed",
+    # OPP-2 expansion — verified RSS 2.0 (<channel><item>) feeds with stronger
+    # institutional / DeFi coverage relevant to HYPE. Each feed degrades independently
+    # (see _fetch_feed) so an outage on one never blocks the poll cycle.
+    "https://www.theblock.co/rss.xml",
+    "https://thedefiant.io/feed",
 ]
 
 

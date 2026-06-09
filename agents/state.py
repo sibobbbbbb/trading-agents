@@ -77,3 +77,5 @@ class AgentState:
     macro_regime: str = "NEUTRAL"  # FRED-derived: "RISK_ON" | "RISK_OFF" | "NEUTRAL"
     realized_vol: float = 0.0      # annualised realised volatility of 1h closes
     var_95: float = 0.0            # 95% parametric VaR (per-1h loss fraction)
+    fear_greed: int = 50           # Crypto Fear & Greed Index 0..100 (OPP-2); 50 = neutral default
+    fear_greed_class: str = "NEUTRAL"  # band: EXTREME_FEAR..EXTREME_GREED

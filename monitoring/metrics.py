@@ -24,5 +24,6 @@ hl_funding_spread_gauge = Gauge("agent_hl_funding_spread", "HyperLiquid minus Bi
 hl_open_interest_gauge = Gauge("agent_hl_open_interest", "HYPE open interest on HyperLiquid")
 realized_vol_gauge = Gauge("agent_realized_vol_annual", "Annualised realised volatility of 1h closes")
 var_95_gauge = Gauge("agent_var_95", "95% parametric VaR (per-1h loss fraction)")
+fear_greed_gauge = Gauge("agent_fear_greed_index", "Crypto Fear & Greed Index (0=extreme fear..100=extreme greed)")
 
 metrics_app = make_asgi_app()

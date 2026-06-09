@@ -20,6 +20,7 @@ from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from backtest.friction import bps_to_frac
 from ingestion.bootstrap import bootstrap_ohlcv
+from ingestion.fear_greed import classify_fear_greed, fetch_fear_greed
 from ingestion.fred import fetch_macro_regime
 from ingestion.hyperliquid import coin_from_symbol, fetch_hyperliquid_context, funding_spread
 from ingestion.live_source import LiveDataSource
@@ -28,7 +29,7 @@ from ingestion.ws_client import run_ws_client
 from monitoring.metrics import (signals_total, risk_rejections_total,
                                  open_position, equity_usdt, graph_latency_seconds,
                                  hl_funding_spread_gauge, hl_open_interest_gauge,
-                                 realized_vol_gauge, var_95_gauge)
+                                 realized_vol_gauge, var_95_gauge, fear_greed_gauge)
 from risk.volatility import log_returns, parametric_var, realized_volatility
 from store.postgres import create_tables
 from store.redis_client import get_redis
@@ -54,6 +55,27 @@ async def _get_macro_regime(redis) -> str:
         logger.warning("macro regime fetch failed: %s — NEUTRAL", e)
     await redis.setex("market:macro_regime", settings.fred_refresh_seconds, regime)
     return regime
+
+
+async def _get_fear_greed(redis) -> tuple[int, str]:
+    """Crypto Fear & Greed Index, cached in Redis (index updates ~daily so we refresh
+    every settings.fear_greed_refresh_seconds). Degrades to (50, 'NEUTRAL') on any
+    failure / when disabled — never blocks a cycle."""
+    if not settings.fear_greed_enabled:
+        return 50, "NEUTRAL"
+    cached = await redis.get("market:fear_greed")
+    if cached:
+        try:
+            value = int(cached)
+            return value, classify_fear_greed(value)
+        except (TypeError, ValueError):
+            pass
+    fng = await fetch_fear_greed()
+    if not fng:
+        return 50, "NEUTRAL"
+    value = fng["value"]
+    await redis.setex("market:fear_greed", settings.fear_greed_refresh_seconds, str(value))
+    return value, classify_fear_greed(value)
 
 
 async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:
@@ -138,10 +160,12 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         closes = [c.close for c in candles_1h]
         rvol = realized_volatility(closes)
         var95 = parametric_var(log_returns(closes), confidence=0.95)
+        fear_greed_value, fear_greed_class = await _get_fear_greed(redis)
         hl_funding_spread_gauge.set(hl_spread)
         hl_open_interest_gauge.set(hl["open_interest"])
         realized_vol_gauge.set(rvol)
         var_95_gauge.set(var95)
+        fear_greed_gauge.set(fear_greed_value)
 
         state = AgentState(
             symbol=settings.trading_symbol,
@@ -159,6 +183,8 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             macro_regime=macro_regime,
             realized_vol=rvol,
             var_95=var95,
+            fear_greed=fear_greed_value,
+            fear_greed_class=fear_greed_class,
         )
 
         with graph_latency_seconds.time():
