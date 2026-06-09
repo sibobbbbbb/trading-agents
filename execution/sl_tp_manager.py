@@ -339,15 +339,35 @@ async def _record_closed_trade(pos: dict, exit_price: float, run_mode: str = "li
     pnl_pct = pnl / (entry * size)
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(
+        trade_id = await conn.fetchval(
             """INSERT INTO trades
                (symbol, direction, entry_price, exit_price, stop_loss, take_profit,
                 position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode,
                 decision_arm, funding_usdt)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+               RETURNING id""",
             settings.trading_symbol, pos["action"],
             entry, exit_price, pos["stop_loss"], pos["take_profit"],
             size, pnl, pnl_pct,
             datetime.fromisoformat(pos["entry_time"]),
             datetime.now(timezone.utc), run_mode, settings.decision_arm, funding_paid,
         )
+        # Link the entry-time component scores to this realised trade (OPP-6). Degrade-safe:
+        # a missing/failed attribution row never affects the trade record itself.
+        try:
+            redis = await get_redis()
+            raw = await redis.get(f"attribution:{settings.trading_symbol}")
+            if raw:
+                a = json.loads(raw)
+                await conn.execute(
+                    """INSERT INTO signal_attribution
+                       (trade_id, symbol, ta_bias, sentiment_score, whale_score,
+                        onchain_score, fear_greed_value, net_score, decision_arm)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+                    trade_id, settings.trading_symbol, a.get("ta_bias"), a.get("sentiment_score"),
+                    a.get("whale_score"), a.get("onchain_score"), a.get("fear_greed_value"),
+                    a.get("net_score"), a.get("decision_arm"),
+                )
+                await redis.delete(f"attribution:{settings.trading_symbol}")
+        except Exception as e:
+            logger.warning("signal_attribution insert gagal: %s", e)

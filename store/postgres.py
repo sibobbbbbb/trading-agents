@@ -122,6 +122,22 @@ CREATE TABLE IF NOT EXISTS sentiment_cache (
     relevance NUMERIC NOT NULL,
     model VARCHAR(120)
 );
+
+-- Per-trade signal attribution (OPP-6): the component scores present at entry, linked
+-- to the realised trade so we can answer "which signal source was most profitable?".
+CREATE TABLE IF NOT EXISTS signal_attribution (
+    id BIGSERIAL PRIMARY KEY,
+    trade_id BIGINT REFERENCES trades(id),
+    symbol VARCHAR(20) NOT NULL,
+    ta_bias VARCHAR(20),
+    sentiment_score NUMERIC,
+    whale_score INTEGER,
+    onchain_score INTEGER,
+    fear_greed_value INTEGER,
+    net_score INTEGER,
+    decision_arm VARCHAR(20),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 """
 
 

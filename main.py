@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -80,6 +81,29 @@ async def _get_fear_greed(redis) -> tuple[int, str]:
     value = fng["value"]
     await redis.setex("market:fear_greed", settings.fear_greed_refresh_seconds, str(value))
     return value, classify_fear_greed(value)
+
+
+async def _store_attribution(redis, symbol, ta_signal, sentiment_signal, onchain, whale, fear_greed_value) -> None:
+    """Persist the component scores present at entry to Redis (OPP-6) so the close path
+    (_record_closed_trade) can link them to the realised trade via signal_attribution.
+    net_score is the deterministic component sum (the LLM's exact NET is not exported).
+    Degrade-safe — never blocks an open."""
+    try:
+        sent = sentiment_signal.score if sentiment_signal else 0.0
+        whale_score = whale.score if whale else 0
+        onchain_score = onchain.score if onchain else 0
+        payload = {
+            "ta_bias": ta_signal.bias.value if ta_signal else None,
+            "sentiment_score": sent,
+            "whale_score": whale_score,
+            "onchain_score": onchain_score,
+            "fear_greed_value": fear_greed_value,
+            "net_score": int(round(sent * 2)) + whale_score + onchain_score,
+            "decision_arm": settings.decision_arm,
+        }
+        await redis.set(f"attribution:{symbol}", json.dumps(payload))
+    except Exception as e:
+        logger.warning("store attribution failed: %s", e)
 
 
 async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> None:
@@ -257,6 +281,8 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                         pos["entry"], pos["stop_loss"], pos["take_profit"],
                         risk_decision.position_size,
                     )
+                    await _store_attribution(redis, settings.trading_symbol, ta_signal,
+                                             sentiment_signal, onchain, whale, fear_greed_value)
                 else:
                     try:
                         filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
@@ -275,6 +301,8 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                             sig.entry, sig.stop_loss, sig.take_profit,
                             risk_decision.position_size,
                         )
+                        await _store_attribution(redis, settings.trading_symbol, ta_signal,
+                                                 sentiment_signal, onchain, whale, fear_greed_value)
             elif risk_decision.status == RiskDecisionStatus.HALT:
                 await notify_halt(risk_decision.reason)
             else:

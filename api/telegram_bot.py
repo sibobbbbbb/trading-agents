@@ -24,6 +24,8 @@ _HELP_TEXT = (
     "/status — Status agent + balance\n"
     "/positions — Detail posisi terbuka\n"
     "/check — Cek TA + sentiment koin (mis. <code>/check BTCUSDT.P</code>)\n"
+    "/performance — Win rate &amp; PnL 7d/30d\n"
+    "/attribution [hari] — Signal source paling profitable\n"
     "/halt — Hentikan trading (kill switch ON)\n"
     "/resume — Lanjutkan trading (kill switch OFF)\n"
     "/close confirm — Tutup semua posisi (market order)\n"
@@ -200,6 +202,89 @@ async def _cmd_check(client: httpx.AsyncClient, chat_id: int, symbol: str) -> No
                  f"\n<i>ℹ️ Hanya analisa — tidak memengaruhi trading.</i>")
 
 
+def _fmt_metrics(m: dict) -> str:
+    if not m["total_trades"]:
+        return "  (belum ada trade)"
+    star = "" if m["statistically_meaningful"] else " <i>(sampel kecil)</i>"
+    return (
+        f"  Trades: <code>{m['total_trades']}</code>{star}  |  Win: <code>{m['win_rate']*100:.0f}%</code>\n"
+        f"  Expectancy: <code>${m['expectancy_usdt']:+.4f}</code>/trade  |  PF: <code>{m['profit_factor']:.2f}</code>\n"
+        f"  Avg R: <code>{m['avg_r']:+.2f}</code>"
+    )
+
+
+async def _fetch_closed_trades(days: int) -> list[dict]:
+    """Closed trades (exit_time set) for the trading symbol within the last `days`, each
+    left-joined to its entry-time attribution scores. Returns plain dicts for the pure
+    monitoring.attribution helpers."""
+    from store.postgres import get_pool
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT t.entry_price, t.stop_loss, t.position_size, t.pnl_usdt, t.exit_time,
+                      t.direction, t.decision_arm, sa.ta_bias, sa.sentiment_score, sa.net_score
+                 FROM trades t
+                 LEFT JOIN signal_attribution sa ON sa.trade_id = t.id
+                WHERE t.symbol = $1 AND t.exit_time IS NOT NULL
+                  AND t.exit_time >= NOW() - ($2 || ' days')::interval
+                ORDER BY t.exit_time DESC""",
+            settings.trading_symbol, str(days),
+        )
+    return [dict(r) for r in rows]
+
+
+async def _cmd_performance(client: httpx.AsyncClient, chat_id: int) -> None:
+    from datetime import datetime, timezone
+    from monitoring.attribution import filter_recent
+    from monitoring.edge import compute_edge_metrics
+
+    try:
+        trades = await _fetch_closed_trades(30)
+    except Exception as e:
+        await _reply(client, chat_id, f"❌ DB error: <code>{html.escape(str(e)[:200])}</code>")
+        return
+    if not trades:
+        await _reply(client, chat_id, "📈 <b>Performance</b>\nBelum ada trade tertutup untuk dianalisa.")
+        return
+
+    now = datetime.now(timezone.utc)
+    m7 = compute_edge_metrics(filter_recent(trades, now, 7))
+    m30 = compute_edge_metrics(trades)
+    await _reply(client, chat_id,
+                 f"📈 <b>Performance — {settings.trading_symbol}</b>\n"
+                 f"\n<b>7 hari terakhir:</b>\n{_fmt_metrics(m7)}\n"
+                 f"\n<b>30 hari terakhir:</b>\n{_fmt_metrics(m30)}")
+
+
+async def _cmd_attribution(client: httpx.AsyncClient, chat_id: int, days: int) -> None:
+    from monitoring.attribution import attribution_by, rank_buckets
+
+    try:
+        trades = await _fetch_closed_trades(days)
+    except Exception as e:
+        await _reply(client, chat_id, f"❌ DB error: <code>{html.escape(str(e)[:200])}</code>")
+        return
+    if not trades:
+        await _reply(client, chat_id,
+                     f"🧮 <b>Attribution ({days}d)</b>\nBelum ada trade tertutup untuk dianalisa.")
+        return
+
+    lines = [f"🧮 <b>Attribution — {settings.trading_symbol} ({days}d)</b>"]
+    for label, key in (("Decision arm", "decision_arm"), ("Direction", "direction"), ("TA bias", "ta_bias")):
+        buckets = attribution_by(trades, key)
+        # skip a dimension that is entirely unattributed (e.g. ta_bias before any
+        # attribution rows exist)
+        if set(buckets) == {"unknown"} and key == "ta_bias":
+            continue
+        lines.append(f"\n<b>{label}:</b>")
+        for name, m in rank_buckets(buckets, "expectancy_usdt"):
+            lines.append(
+                f"  {html.escape(name)}: win <code>{m['win_rate']*100:.0f}%</code>"
+                f" · exp <code>${m['expectancy_usdt']:+.4f}</code> · n={m['total_trades']}"
+            )
+    await _reply(client, chat_id, "\n".join(lines))
+
+
 # ── Update dispatcher ─────────────────────────────────────────────────────────
 
 async def _handle(client: httpx.AsyncClient, message: dict) -> None:
@@ -236,6 +321,14 @@ async def _handle(client: httpx.AsyncClient, message: dict) -> None:
             await redis.setex(await_key, _AWAIT_CHECK_TTL, "1")
             await _reply(client, chat_id,
                          "🔍 Kirim simbol yang mau dicek (mis. <code>BTCUSDT.P</code> atau <code>ETHUSDT</code>).")
+    elif cmd == "performance":
+        await _cmd_performance(client, chat_id)
+    elif cmd == "attribution":
+        parts = text.split()
+        days = 30
+        if len(parts) >= 2 and parts[1].isdigit():
+            days = max(1, min(365, int(parts[1])))
+        await _cmd_attribution(client, chat_id, days)
     elif cmd == "halt":
         await _cmd_halt(client, chat_id)
     elif cmd == "resume":
