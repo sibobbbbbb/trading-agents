@@ -75,6 +75,16 @@ async def reasoning_node(state: AgentState) -> AgentState:
     daily_dd = state.account.daily_pnl_pct * 100 if state.account else 0.0
     ta = state.ta_signal
 
+    # On-chain positioning read (OPP-3) — None-guarded so the prompt stays well-formed
+    # even when the Hyperliquid fetch degraded.
+    oc = state.onchain_signal
+    oc_line = (
+        f"On-chain (Hyperliquid): taker flow imbalance {oc.flow_imbalance:+.2f} | "
+        f"premium skew {oc.premium_skew*100:+.3f}% | cascade {oc.cascade_side} "
+        f"(D3 contribution {oc.score:+d})"
+        if oc else "On-chain (Hyperliquid): n/a"
+    )
+
     # ATR-sized order levels (RR 2.1) — give the model the exact pair to copy per side
     sl_dist = max(ta.atr * 1.5, last.close * 0.005)
     long_sl, long_tp = last.close - sl_dist, last.close + sl_dist * 2.1
@@ -99,6 +109,7 @@ async def reasoning_node(state: AgentState) -> AgentState:
         f"Funding rate (HyperLiquid): {state.hl_funding_rate*100:+.4f}% | HL-Binance spread: {state.hl_funding_spread*100:+.4f}%\n"
         f"Open interest (Binance): {state.open_interest:.0f} ({state.oi_change_pct:+.2f}% vs last cycle) | "
         f"HL OI: {state.hl_open_interest:.0f}\n"
+        f"{oc_line}\n"
         f"Macro flag: {state.macro_flag} | Rates regime: {state.macro_regime} | Daily PnL: {daily_dd:+.2f}%\n"
         f"Realised vol (annual): {state.realized_vol*100:.0f}% | 95% VaR (1h): {state.var_95*100:.2f}%\n"
         f"Fear & Greed Index: {state.fear_greed}/100 ({state.fear_greed_class}) — broad crypto risk appetite\n\n"
@@ -112,11 +123,13 @@ async def reasoning_node(state: AgentState) -> AgentState:
         "CONTRARIAN modifier on extremes: EXTREME_GREED = crowded, reversal/long-exhaustion "
         "risk (do not add to a long score, lean cautious); EXTREME_FEAR = capitulation, "
         "bounce risk (do not add to a short score). FEAR/GREED/NEUTRAL: no adjustment.\n"
-        "D) POSITIONING (-2..+2): OI rising WITH the price trend = +/-1 confirmation; funding "
+        "D) POSITIONING (-3..+3): D1 OI rising WITH the price trend = +/-1 confirmation. D2 funding "
         ">+0.05%/interval = crowded longs (subtract from a long score, squeeze risk); negative "
-        "funding in an uptrend = short-squeeze fuel (add to a long score). HL-Binance funding "
-        "spread strongly positive = HyperLiquid crowd extra long (more squeeze risk for longs); "
-        "strongly negative = extra squeeze fuel for longs.\n\n"
+        "funding in an uptrend = short-squeeze fuel (add to a long score); HL-Binance funding "
+        "spread strongly positive = HyperLiquid crowd extra long (more squeeze risk for longs), "
+        "strongly negative = extra squeeze fuel for longs. D3 on-chain cascade (Hyperliquid taker "
+        "flow, shown above): add its D3 contribution directly — +1 short-squeeze (bullish), "
+        "-1 long-cascade (bearish), 0 none.\n\n"
         "=== DECISION THRESHOLDS ===\n"
         "NET >= +4 -> LONG | NET <= -4 -> SHORT | otherwise HOLD.\n"
         "On HOLD you MUST name the single component that fell short (e.g. 'ADX 14<20, no trend').\n"

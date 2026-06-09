@@ -19,6 +19,7 @@ from execution.order_executor import execute_order, fetch_account_state, fetch_m
 from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from backtest.friction import bps_to_frac
+from engines.onchain_engine import build_onchain_signal, neutral_onchain_signal
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.fear_greed import classify_fear_greed, fetch_fear_greed
 from ingestion.fred import fetch_macro_regime
@@ -29,7 +30,8 @@ from ingestion.ws_client import run_ws_client
 from monitoring.metrics import (signals_total, risk_rejections_total,
                                  open_position, equity_usdt, graph_latency_seconds,
                                  hl_funding_spread_gauge, hl_open_interest_gauge,
-                                 realized_vol_gauge, var_95_gauge, fear_greed_gauge)
+                                 realized_vol_gauge, var_95_gauge, fear_greed_gauge,
+                                 onchain_flow_imbalance_gauge, onchain_cascade_score_gauge)
 from risk.volatility import log_returns, parametric_var, realized_volatility
 from store.postgres import create_tables
 from store.redis_client import get_redis
@@ -161,11 +163,21 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         rvol = realized_volatility(closes)
         var95 = parametric_var(log_returns(closes), confidence=0.95)
         fear_greed_value, fear_greed_class = await _get_fear_greed(redis)
+        # On-chain taker flow + premium skew from HYPE's own DEX (OPP-3). Degrades to a
+        # neutral signal on any failure; advisory only — never gates an order.
+        onchain = neutral_onchain_signal()
+        if settings.onchain_enabled:
+            try:
+                onchain = await build_onchain_signal(settings.trading_symbol)
+            except Exception as e:
+                logger.warning("build_onchain_signal failed: %s — neutral", e)
         hl_funding_spread_gauge.set(hl_spread)
         hl_open_interest_gauge.set(hl["open_interest"])
         realized_vol_gauge.set(rvol)
         var_95_gauge.set(var95)
         fear_greed_gauge.set(fear_greed_value)
+        onchain_flow_imbalance_gauge.set(onchain.flow_imbalance)
+        onchain_cascade_score_gauge.set(onchain.score)
 
         state = AgentState(
             symbol=settings.trading_symbol,
@@ -185,6 +197,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             var_95=var95,
             fear_greed=fear_greed_value,
             fear_greed_class=fear_greed_class,
+            onchain_signal=onchain,
         )
 
         with graph_latency_seconds.time():

@@ -25,5 +25,7 @@ hl_open_interest_gauge = Gauge("agent_hl_open_interest", "HYPE open interest on 
 realized_vol_gauge = Gauge("agent_realized_vol_annual", "Annualised realised volatility of 1h closes")
 var_95_gauge = Gauge("agent_var_95", "95% parametric VaR (per-1h loss fraction)")
 fear_greed_gauge = Gauge("agent_fear_greed_index", "Crypto Fear & Greed Index (0=extreme fear..100=extreme greed)")
+onchain_flow_imbalance_gauge = Gauge("agent_onchain_flow_imbalance", "Hyperliquid taker buy-vs-sell imbalance (-1..1)")
+onchain_cascade_score_gauge = Gauge("agent_onchain_cascade_score", "On-chain D3 cascade score (+1 short-squeeze, -1 long-cascade)")
 
 metrics_app = make_asgi_app()

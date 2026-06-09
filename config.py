@@ -120,6 +120,10 @@ class Settings(BaseSettings):
     fear_greed_enabled: bool = True
     fear_greed_refresh_seconds: int = 3600   # index updates ~daily; cache hourly
 
+    # Hyperliquid on-chain analytics (OPP-3) — free, no key. Taker order-flow imbalance
+    # + premium skew from HYPE's own DEX. Advisory only; never gates an order.
+    onchain_enabled: bool = True
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])
