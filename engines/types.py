@@ -43,3 +43,15 @@ class OnChainSignal:
     cascade_side: str      # "LONG" (longs cascading out) | "SHORT" (shorts squeezed) | "NONE"
     score: int             # D3 contribution: +1 short-squeeze, -1 long-cascade, 0 none
     trade_count: int       # recent trades sampled
+
+
+@dataclass
+class WhaleSignal:
+    """Smart-money flow read (OPP-1) from large Hyperliquid taker prints. Advisory:
+    feeds the reasoning prompt's E (Smart Money, ±2) component, never gates an order."""
+    long_pct: float       # large buy notional / total large notional (0.5 = balanced/no data)
+    short_pct: float      # 1 - long_pct
+    net_flow_usd: float   # large buy notional - large sell notional
+    conviction: float     # 0..1; how one-sided the whale flow is (0 = balanced/no whales)
+    score: int            # E contribution, -2..+2
+    whale_count: int      # number of large prints sampled

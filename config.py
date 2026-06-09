@@ -124,6 +124,11 @@ class Settings(BaseSettings):
     # + premium skew from HYPE's own DEX. Advisory only; never gates an order.
     onchain_enabled: bool = True
 
+    # Whale / smart-money tracking (OPP-1) — free, no key. Large taker prints from HYPE's
+    # own DEX. Advisory only; never gates an order.
+    whale_enabled: bool = True
+    whale_min_notional: float = 50000.0      # USD notional above which a print is whale-sized
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

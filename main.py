@@ -20,6 +20,7 @@ from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from backtest.friction import bps_to_frac
 from engines.onchain_engine import build_onchain_signal, neutral_onchain_signal
+from engines.whale_engine import build_whale_signal, neutral_whale_signal
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.fear_greed import classify_fear_greed, fetch_fear_greed
 from ingestion.fred import fetch_macro_regime
@@ -31,7 +32,8 @@ from monitoring.metrics import (signals_total, risk_rejections_total,
                                  open_position, equity_usdt, graph_latency_seconds,
                                  hl_funding_spread_gauge, hl_open_interest_gauge,
                                  realized_vol_gauge, var_95_gauge, fear_greed_gauge,
-                                 onchain_flow_imbalance_gauge, onchain_cascade_score_gauge)
+                                 onchain_flow_imbalance_gauge, onchain_cascade_score_gauge,
+                                 whale_score_gauge, whale_net_flow_gauge)
 from risk.volatility import log_returns, parametric_var, realized_volatility
 from store.postgres import create_tables
 from store.redis_client import get_redis
@@ -171,6 +173,14 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                 onchain = await build_onchain_signal(settings.trading_symbol)
             except Exception as e:
                 logger.warning("build_onchain_signal failed: %s — neutral", e)
+        # Whale / smart-money large prints from HYPE's own DEX (OPP-1). Degrades to a
+        # neutral signal on any failure; advisory only — never gates an order.
+        whale = neutral_whale_signal()
+        if settings.whale_enabled:
+            try:
+                whale = await build_whale_signal(settings.trading_symbol, settings.whale_min_notional)
+            except Exception as e:
+                logger.warning("build_whale_signal failed: %s — neutral", e)
         hl_funding_spread_gauge.set(hl_spread)
         hl_open_interest_gauge.set(hl["open_interest"])
         realized_vol_gauge.set(rvol)
@@ -178,6 +188,8 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
         fear_greed_gauge.set(fear_greed_value)
         onchain_flow_imbalance_gauge.set(onchain.flow_imbalance)
         onchain_cascade_score_gauge.set(onchain.score)
+        whale_score_gauge.set(whale.score)
+        whale_net_flow_gauge.set(whale.net_flow_usd)
 
         state = AgentState(
             symbol=settings.trading_symbol,
@@ -198,6 +210,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             fear_greed=fear_greed_value,
             fear_greed_class=fear_greed_class,
             onchain_signal=onchain,
+            whale_signal=whale,
         )
 
         with graph_latency_seconds.time():

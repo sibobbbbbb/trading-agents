@@ -27,5 +27,7 @@ var_95_gauge = Gauge("agent_var_95", "95% parametric VaR (per-1h loss fraction)"
 fear_greed_gauge = Gauge("agent_fear_greed_index", "Crypto Fear & Greed Index (0=extreme fear..100=extreme greed)")
 onchain_flow_imbalance_gauge = Gauge("agent_onchain_flow_imbalance", "Hyperliquid taker buy-vs-sell imbalance (-1..1)")
 onchain_cascade_score_gauge = Gauge("agent_onchain_cascade_score", "On-chain D3 cascade score (+1 short-squeeze, -1 long-cascade)")
+whale_score_gauge = Gauge("agent_whale_score", "Smart-money E score (-2..+2) from large Hyperliquid prints")
+whale_net_flow_gauge = Gauge("agent_whale_net_flow_usd", "Whale net taker flow USD (large buys minus large sells)")
 
 metrics_app = make_asgi_app()

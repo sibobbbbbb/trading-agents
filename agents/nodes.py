@@ -85,6 +85,15 @@ async def reasoning_node(state: AgentState) -> AgentState:
         if oc else "On-chain (Hyperliquid): n/a"
     )
 
+    # Smart-money / whale flow (OPP-1) — None-guarded; 'no large prints' reads as neutral.
+    wh = state.whale_signal
+    wh_line = (
+        f"Smart money (Hyperliquid large prints): long {wh.long_pct*100:.0f}% / short "
+        f"{wh.short_pct*100:.0f}% | net flow ${wh.net_flow_usd:+,.0f} | {wh.whale_count} whale "
+        f"prints (E contribution {wh.score:+d})"
+        if wh and wh.whale_count else "Smart money (Hyperliquid large prints): no whale-sized prints in window"
+    )
+
     # ATR-sized order levels (RR 2.1) — give the model the exact pair to copy per side
     sl_dist = max(ta.atr * 1.5, last.close * 0.005)
     long_sl, long_tp = last.close - sl_dist, last.close + sl_dist * 2.1
@@ -110,11 +119,12 @@ async def reasoning_node(state: AgentState) -> AgentState:
         f"Open interest (Binance): {state.open_interest:.0f} ({state.oi_change_pct:+.2f}% vs last cycle) | "
         f"HL OI: {state.hl_open_interest:.0f}\n"
         f"{oc_line}\n"
+        f"{wh_line}\n"
         f"Macro flag: {state.macro_flag} | Rates regime: {state.macro_regime} | Daily PnL: {daily_dd:+.2f}%\n"
         f"Realised vol (annual): {state.realized_vol*100:.0f}% | 95% VaR (1h): {state.var_95*100:.2f}%\n"
         f"Fear & Greed Index: {state.fear_greed}/100 ({state.fear_greed_class}) — broad crypto risk appetite\n\n"
         "=== SCORING FRAMEWORK — compute a NET directional score (-10..+10) ===\n"
-        "Sum four components (positive = long-side, negative = short-side):\n"
+        "Sum five components (positive = long-side, negative = short-side):\n"
         "A) TREND (-3..+3): +3 if price>EMA200 & EMA9>EMA21 & ADX>=25; +1.5 partial alignment; "
         "0 if ADX<20 (chop). Mirror for downtrend.\n"
         "B) MOMENTUM (-3..+3): sign from MACD_hist; full magnitude when RSI agrees; if RSI>78 or "
@@ -129,7 +139,10 @@ async def reasoning_node(state: AgentState) -> AgentState:
         "spread strongly positive = HyperLiquid crowd extra long (more squeeze risk for longs), "
         "strongly negative = extra squeeze fuel for longs. D3 on-chain cascade (Hyperliquid taker "
         "flow, shown above): add its D3 contribution directly — +1 short-squeeze (bullish), "
-        "-1 long-cascade (bearish), 0 none.\n\n"
+        "-1 long-cascade (bearish), 0 none.\n"
+        "E) SMART MONEY (-2..+2): large-trader (whale) flow from Hyperliquid prints, shown "
+        "above. Add its E contribution directly — +2 large traders net long >65%, +1 net long "
+        "55-65%, 0 mixed / no whale prints, -1 net short 55-65%, -2 net short >65%.\n\n"
         "=== DECISION THRESHOLDS ===\n"
         "NET >= +4 -> LONG | NET <= -4 -> SHORT | otherwise HOLD.\n"
         "On HOLD you MUST name the single component that fell short (e.g. 'ADX 14<20, no trend').\n"
