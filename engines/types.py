@@ -55,3 +55,13 @@ class WhaleSignal:
     conviction: float     # 0..1; how one-sided the whale flow is (0 = balanced/no whales)
     score: int            # E contribution, -2..+2
     whale_count: int      # number of large prints sampled
+
+
+@dataclass
+class NeuroSignal:
+    """Optional external market-intelligence read (OPP-4, NeuroAPI). Strictly opt-in
+    (only fetched when NEUROAPI_KEY is set). Fed to the reasoning prompt as SECONDARY
+    external context — never a deterministic scoring component, never gates an order."""
+    score: float       # composite 0..100
+    whale_flow: str    # e.g. "accumulating" | "distributing" | "neutral" | "unknown"
+    narrative: str     # active narrative text for the asset

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
-from engines.types import TASignal, SentimentSignal, OnChainSignal, WhaleSignal
+from engines.types import TASignal, SentimentSignal, OnChainSignal, WhaleSignal, NeuroSignal
 from ingestion.types import OHLCV, NewsItem
 
 
@@ -81,3 +81,4 @@ class AgentState:
     fear_greed_class: str = "NEUTRAL"  # band: EXTREME_FEAR..EXTREME_GREED
     onchain_signal: OnChainSignal | None = None  # Hyperliquid on-chain flow/positioning (OPP-3)
     whale_signal: WhaleSignal | None = None      # Hyperliquid large-print smart-money flow (OPP-1)
+    neuro_signal: NeuroSignal | None = None      # Optional NeuroAPI external intelligence (OPP-4)

@@ -129,6 +129,11 @@ class Settings(BaseSettings):
     whale_enabled: bool = True
     whale_min_notional: float = 50000.0      # USD notional above which a print is whale-sized
 
+    # NeuroAPI external intelligence (OPP-4) — OPTIONAL / opt-in. Empty key = fully off
+    # (no HTTP call). Secondary advisory context only; never a scoring component.
+    neuroapi_key: str = ""
+    neuroapi_base: str = "https://api.neurobro.ai"
+
     @property
     def active_risk_profile(self) -> RiskProfile:
         return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])

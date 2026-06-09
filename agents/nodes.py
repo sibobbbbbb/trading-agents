@@ -94,6 +94,17 @@ async def reasoning_node(state: AgentState) -> AgentState:
         if wh and wh.whale_count else "Smart money (Hyperliquid large prints): no whale-sized prints in window"
     )
 
+    # Optional NeuroAPI external intelligence (OPP-4) — empty unless a signal was fetched
+    # (NEUROAPI_KEY set). Secondary reference only, NOT a scoring component.
+    neuro = state.neuro_signal
+    neuro_block = (
+        "\n=== EXTERNAL INTELLIGENCE (NeuroAPI — SECONDARY reference, not a scoring "
+        "component; do not let it override the framework) ===\n"
+        f"Composite score: {neuro.score:.0f}/100 | Whale flow: {neuro.whale_flow} | "
+        f"Narrative: {neuro.narrative[:200]}\n"
+        if neuro else ""
+    )
+
     # ATR-sized order levels (RR 2.1) — give the model the exact pair to copy per side
     sl_dist = max(ta.atr * 1.5, last.close * 0.005)
     long_sl, long_tp = last.close - sl_dist, last.close + sl_dist * 2.1
@@ -122,7 +133,8 @@ async def reasoning_node(state: AgentState) -> AgentState:
         f"{wh_line}\n"
         f"Macro flag: {state.macro_flag} | Rates regime: {state.macro_regime} | Daily PnL: {daily_dd:+.2f}%\n"
         f"Realised vol (annual): {state.realized_vol*100:.0f}% | 95% VaR (1h): {state.var_95*100:.2f}%\n"
-        f"Fear & Greed Index: {state.fear_greed}/100 ({state.fear_greed_class}) — broad crypto risk appetite\n\n"
+        f"Fear & Greed Index: {state.fear_greed}/100 ({state.fear_greed_class}) — broad crypto risk appetite\n"
+        f"{neuro_block}\n"
         "=== SCORING FRAMEWORK — compute a NET directional score (-10..+10) ===\n"
         "Sum five components (positive = long-side, negative = short-side):\n"
         "A) TREND (-3..+3): +3 if price>EMA200 & EMA9>EMA21 & ADX>=25; +1.5 partial alignment; "

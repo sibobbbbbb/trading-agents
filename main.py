@@ -21,6 +21,7 @@ from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
 from backtest.friction import bps_to_frac
 from engines.onchain_engine import build_onchain_signal, neutral_onchain_signal
+from engines.neuroapi_engine import fetch_neuro_signal
 from engines.whale_engine import build_whale_signal, neutral_whale_signal
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.fear_greed import classify_fear_greed, fetch_fear_greed
@@ -205,6 +206,9 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                 whale = await build_whale_signal(settings.trading_symbol, settings.whale_min_notional)
             except Exception as e:
                 logger.warning("build_whale_signal failed: %s — neutral", e)
+        # Optional NeuroAPI external intelligence (OPP-4) — None unless NEUROAPI_KEY set;
+        # secondary advisory context only, never gates an order.
+        neuro = await fetch_neuro_signal(settings.trading_symbol)
         hl_funding_spread_gauge.set(hl_spread)
         hl_open_interest_gauge.set(hl["open_interest"])
         realized_vol_gauge.set(rvol)
@@ -235,6 +239,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
             fear_greed_class=fear_greed_class,
             onchain_signal=onchain,
             whale_signal=whale,
+            neuro_signal=neuro,
         )
 
         with graph_latency_seconds.time():
