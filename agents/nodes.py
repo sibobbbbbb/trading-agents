@@ -24,7 +24,7 @@ async def sentiment_node(state: AgentState) -> dict:
     sentiment = await compute_sentiment_signal(state.news, state.macro_flag, cache=state.sentiment_cache)
     return {
         "sentiment_signal": sentiment,
-        "macro_flag": update_macro_flag(state.macro_flag, sentiment.score),
+        "macro_flag": update_macro_flag(state.macro_flag, sentiment.score, state.fear_greed),
     }
 
 
@@ -178,8 +178,10 @@ async def reasoning_node(state: AgentState) -> AgentState:
         "On HOLD you MUST name the single component that fell short (e.g. 'ADX 14<20, no trend').\n"
         "confidence = min(0.95, 0.50 + 0.06*abs(NET)); on HOLD set confidence=0.30.\n\n"
         "=== RISK OVERRIDES ===\n"
-        "- macro_flag=HIGH_RISK = elevated volatility: it does NOT block SHORTs; for a LONG require "
-        "NET>=+5 instead of +4.\n"
+        "- macro_flag=HIGH_RISK = elevated volatility / extreme fear: it does NOT block SHORTs; "
+        "for a LONG require NET>=+5 instead of +4.\n"
+        "- macro_flag=CAUTION_GREED = extreme-greed regime (Fear & Greed > 80): reversal / "
+        "long-exhaustion risk — for a LONG require NET>=+5 instead of +4; SHORTs unaffected.\n"
         "- Rates regime=RISK_OFF (policy tightening, risk-off backdrop): for a LONG require NET>=+5; "
         "SHORTs unaffected. RISK_ON / NEUTRAL: no change.\n"
         "- If 95% VaR(1h) exceeds the stop-distance %, the stop sits inside one-bar noise — only "

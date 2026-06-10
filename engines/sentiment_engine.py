@@ -86,9 +86,33 @@ async def compute_sentiment_signal(news: list[NewsItem], macro_flag: str, cache=
     return SentimentSignal(score=max(-1.0, min(1.0, blended)), item_count=len(items))
 
 
-def update_macro_flag(current_flag: str, sentiment_score: float) -> str:
+FEAR_GREED_HIGH_RISK_BELOW = 20    # < this (extreme fear) → risk-off
+FEAR_GREED_CAUTION_ABOVE = 80      # > this (extreme greed) → reversal caution
+
+
+def macro_flag_from_fear_greed(value: int) -> str:
+    """Deterministic Crypto Fear & Greed → macro_flag mapping (OPP-2). Extreme fear is a
+    risk-off regime (HIGH_RISK); extreme greed flags reversal/long-exhaustion risk
+    (CAUTION_GREED). This is a hard, non-LLM mapping — F&G is not merely advisory prompt
+    text, it moves the macro regime the reasoning prompt's risk overrides key off."""
+    if value < FEAR_GREED_HIGH_RISK_BELOW:
+        return "HIGH_RISK"
+    if value > FEAR_GREED_CAUTION_ABOVE:
+        return "CAUTION_GREED"
+    return "NORMAL"
+
+
+def update_macro_flag(current_flag: str, sentiment_score: float, fear_greed_value: int | None = None) -> str:
+    # Extreme bearish news always escalates to HIGH_RISK (regression-guarded behaviour) —
+    # a capitulation headline outranks a greedy index reading.
     if sentiment_score < HIGH_RISK_THRESHOLD:
         return "HIGH_RISK"
+    # Deterministic Fear & Greed override (OPP-2): an extreme index reading sets the macro
+    # regime directly. Optional arg keeps the original sentiment-only signature working.
+    if fear_greed_value is not None:
+        fg = macro_flag_from_fear_greed(fear_greed_value)
+        if fg != "NORMAL":
+            return fg
     if sentiment_score > NORMAL_THRESHOLD:
         return "NORMAL"
     return current_flag

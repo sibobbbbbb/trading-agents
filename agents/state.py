@@ -62,7 +62,7 @@ class AgentState:
     trade_signal: TradeSignal | None = None
     risk_decision: RiskDecision | None = None
     account: AccountState | None = None
-    macro_flag: str = "NORMAL"   # "NORMAL" | "HIGH_RISK"
+    macro_flag: str = "NORMAL"   # "NORMAL" | "HIGH_RISK" | "CAUTION_GREED" (extreme-greed, OPP-2)
     funding_rate: float = 0.0    # current perp funding rate, e.g. 0.0001 = 0.01%/interval
     open_interest: float = 0.0   # current open interest (contracts / base units)
     oi_change_pct: float = 0.0   # % change in OI vs previous cycle
