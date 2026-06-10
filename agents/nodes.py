@@ -110,6 +110,24 @@ async def reasoning_node(state: AgentState) -> AgentState:
     long_sl, long_tp = last.close - sl_dist, last.close + sl_dist * 2.1
     short_sl, short_tp = last.close + sl_dist, last.close - sl_dist * 2.1
 
+    # OPP-5: opt-in specialized sub-agent pipeline. Reuses the same deterministic ATR
+    # levels; the synthesizer only decides direction/confidence (with a deterministic
+    # HOLD gate that skips the LLM when conviction is weak). Monolithic path is default.
+    if settings.reasoning_mode == "subagent":
+        from agents.sub_agents import run_subagent_pipeline
+        levels = {"long": (last.close, long_sl, long_tp), "short": (last.close, short_sl, short_tp)}
+        try:
+            state.trade_signal = await run_subagent_pipeline(
+                state, levels, hold_threshold=settings.subagent_hold_threshold)
+        except Exception as e:
+            logger.warning("sub-agent pipeline failed: %s — defaulting to HOLD", e)
+            state.trade_signal = TradeSignal(action="HOLD", reasoning=f"sub-agent error: {type(e).__name__}")
+            return state
+        if state.trade_signal.confidence < settings.min_signal_confidence:
+            state.trade_signal.action = "HOLD"
+            state.trade_signal.reasoning += " [confidence below threshold]"
+        return state
+
     prompt = (
         "=== PERSONA ===\n"
         "You are a decisive, professional perpetual-futures momentum trader specializing in HYPE "

@@ -99,6 +99,12 @@ class Settings(BaseSettings):
     # TA-bias decision, no LLM). Lets us measure whether the LLM layer earns its tokens.
     decision_arm: str = "ta_plus_llm"
 
+    # Reasoning architecture (OPP-5): "monolithic" (single reasoning_node LLM call,
+    # default) | "subagent" (specialized per-domain interpreters + synthesizer with a
+    # deterministic HOLD gate). Opt-in so default behaviour is unchanged.
+    reasoning_mode: str = "monolithic"
+    subagent_hold_threshold: int = 2         # |net| below this -> HOLD without an LLM synth call
+
     # Run mode (T3): "live" (real orders) | "paper" (virtual broker, real decision path).
     run_mode: str = "live"
     paper_initial_balance: float = 1000.0
