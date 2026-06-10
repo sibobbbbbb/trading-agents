@@ -30,6 +30,7 @@ from ingestion.hyperliquid import coin_from_symbol, fetch_hyperliquid_context, f
 from ingestion.live_source import LiveDataSource
 from ingestion.news_poller import poll_news
 from ingestion.ws_client import run_ws_client
+from monitoring.attribution import ta_bias_to_score
 from monitoring.metrics import (signals_total, risk_rejections_total,
                                  open_position, equity_usdt, graph_latency_seconds,
                                  hl_funding_spread_gauge, hl_open_interest_gauge,
@@ -84,22 +85,29 @@ async def _get_fear_greed(redis) -> tuple[int, str]:
     return value, classify_fear_greed(value)
 
 
-async def _store_attribution(redis, symbol, ta_signal, sentiment_signal, onchain, whale, fear_greed_value) -> None:
+async def _store_attribution(redis, symbol, ta_signal, sentiment_signal, onchain, whale,
+                             fear_greed_value, trade_signal=None) -> None:
     """Persist the component scores present at entry to Redis (OPP-6) so the close path
     (_record_closed_trade) can link them to the realised trade via signal_attribution.
-    net_score is the deterministic component sum (the LLM's exact NET is not exported).
+    net_score is the deterministic component sum (the LLM's exact NET is not exported);
+    llm_confidence/trade_action capture the decision the model actually produced (GATE 4).
     Degrade-safe — never blocks an open."""
     try:
+        ta_bias = ta_signal.bias.value if ta_signal else None
+        ta_score = ta_bias_to_score(ta_bias)
         sent = sentiment_signal.score if sentiment_signal else 0.0
         whale_score = whale.score if whale else 0
         onchain_score = onchain.score if onchain else 0
         payload = {
-            "ta_bias": ta_signal.bias.value if ta_signal else None,
+            "ta_bias": ta_bias,
+            "ta_score": ta_score,
             "sentiment_score": sent,
             "whale_score": whale_score,
             "onchain_score": onchain_score,
             "fear_greed_value": fear_greed_value,
-            "net_score": int(round(sent * 2)) + whale_score + onchain_score,
+            "net_score": ta_score + int(round(sent * 2)) + whale_score + onchain_score,
+            "llm_confidence": trade_signal.confidence if trade_signal else None,
+            "trade_action": trade_signal.action if trade_signal else None,
             "decision_arm": settings.decision_arm,
         }
         await redis.set(f"attribution:{symbol}", json.dumps(payload))
@@ -287,7 +295,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                         risk_decision.position_size,
                     )
                     await _store_attribution(redis, settings.trading_symbol, ta_signal,
-                                             sentiment_signal, onchain, whale, fear_greed_value)
+                                             sentiment_signal, onchain, whale, fear_greed_value, sig)
                 else:
                     try:
                         filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
@@ -307,7 +315,7 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                             risk_decision.position_size,
                         )
                         await _store_attribution(redis, settings.trading_symbol, ta_signal,
-                                                 sentiment_signal, onchain, whale, fear_greed_value)
+                                                 sentiment_signal, onchain, whale, fear_greed_value, sig)
             elif risk_decision.status == RiskDecisionStatus.HALT:
                 await notify_halt(risk_decision.reason)
             else:

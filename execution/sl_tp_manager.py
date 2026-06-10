@@ -361,12 +361,14 @@ async def _record_closed_trade(pos: dict, exit_price: float, run_mode: str = "li
                 a = json.loads(raw)
                 await conn.execute(
                     """INSERT INTO signal_attribution
-                       (trade_id, symbol, ta_bias, sentiment_score, whale_score,
-                        onchain_score, fear_greed_value, net_score, decision_arm)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
-                    trade_id, settings.trading_symbol, a.get("ta_bias"), a.get("sentiment_score"),
-                    a.get("whale_score"), a.get("onchain_score"), a.get("fear_greed_value"),
-                    a.get("net_score"), a.get("decision_arm"),
+                       (trade_id, symbol, ta_bias, ta_score, sentiment_score, whale_score,
+                        onchain_score, fear_greed_value, net_score, llm_confidence,
+                        trade_action, decision_arm)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)""",
+                    trade_id, settings.trading_symbol, a.get("ta_bias"), a.get("ta_score"),
+                    a.get("sentiment_score"), a.get("whale_score"), a.get("onchain_score"),
+                    a.get("fear_greed_value"), a.get("net_score"), a.get("llm_confidence"),
+                    a.get("trade_action"), a.get("decision_arm"),
                 )
                 await redis.delete(f"attribution:{settings.trading_symbol}")
         except Exception as e:

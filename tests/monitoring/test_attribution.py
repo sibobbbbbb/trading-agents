@@ -7,6 +7,7 @@ from monitoring.attribution import (
     sentiment_bucket,
     attribution_by,
     rank_buckets,
+    ta_bias_to_score,
 )
 
 NOW = datetime(2026, 6, 9, tzinfo=timezone.utc)
@@ -78,3 +79,17 @@ def test_rank_buckets_orders_by_metric_desc():
     }
     ranked = rank_buckets(attribution, "expectancy_usdt")
     assert [label for label, _ in ranked] == ["ta_only", "ta_plus_llm"]
+
+
+# ── GATE 4: TA bias → integer ta_score for signal_attribution ────────────────
+
+
+@pytest.mark.parametrize("bias,expected", [
+    ("BULLISH", 1),
+    ("BEARISH", -1),
+    ("NEUTRAL", 0),
+    (None, 0),          # missing bias degrades to 0, never raises
+    ("garbage", 0),
+])
+def test_ta_bias_to_score(bias, expected):
+    assert ta_bias_to_score(bias) == expected

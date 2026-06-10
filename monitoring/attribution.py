@@ -28,6 +28,13 @@ def filter_recent(trades: list[dict], now: datetime, days: int) -> list[dict]:
     return out
 
 
+def ta_bias_to_score(bias: str | None) -> int:
+    """Map a TA bias enum value to its directional integer for signal_attribution
+    (GATE 4 / OPP-6). BULLISH=+1, BEARISH=-1; anything else (NEUTRAL, missing, garbage)
+    degrades to 0 so a bad value never raises at trade-record time."""
+    return {"BULLISH": 1, "BEARISH": -1}.get(bias or "", 0)
+
+
 def sentiment_bucket(score: float) -> str:
     """Bucket a -1..1 sentiment score into positive / neutral / negative."""
     if score > 0.2:

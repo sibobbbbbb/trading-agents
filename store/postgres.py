@@ -130,14 +130,24 @@ CREATE TABLE IF NOT EXISTS signal_attribution (
     trade_id BIGINT REFERENCES trades(id),
     symbol VARCHAR(20) NOT NULL,
     ta_bias VARCHAR(20),
+    ta_score INTEGER,
     sentiment_score NUMERIC,
     whale_score INTEGER,
     onchain_score INTEGER,
     fear_greed_value INTEGER,
     net_score INTEGER,
+    llm_confidence NUMERIC,
+    trade_action VARCHAR(20),
     decision_arm VARCHAR(20),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Attribution completeness (GATE 4): integer TA score + LLM confidence + the action
+-- taken, so a row fully reconstructs the decision. ADD ... IF NOT EXISTS migrates DBs
+-- created before these columns existed.
+ALTER TABLE signal_attribution ADD COLUMN IF NOT EXISTS ta_score INTEGER;
+ALTER TABLE signal_attribution ADD COLUMN IF NOT EXISTS llm_confidence NUMERIC;
+ALTER TABLE signal_attribution ADD COLUMN IF NOT EXISTS trade_action VARCHAR(20);
 """
 
 
