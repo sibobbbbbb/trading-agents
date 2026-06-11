@@ -204,6 +204,27 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
         )
 
 
+def _infer_exit_reason(action: str, exit_price: float, stop_loss: float, take_profit: float) -> str:
+    """Infer close reason by comparing exit_price to SL/TP levels.
+
+    Uses a 1.5% tolerance to handle the gap between native fill price and the
+    ticker price seen on the next poll (native orders fire at the trigger level
+    but the ticker may have moved by the time we detect is_open=False).
+    """
+    tol = 0.015
+    if action == "LONG":
+        if exit_price <= stop_loss * (1 + tol):
+            return "sl_hit"
+        if exit_price >= take_profit * (1 - tol):
+            return "tp_hit"
+    else:  # SHORT
+        if exit_price >= stop_loss * (1 - tol):
+            return "sl_hit"
+        if exit_price <= take_profit * (1 + tol):
+            return "tp_hit"
+    return "manual_close"
+
+
 def _breached(action: str, price: float, stop_loss: float, take_profit: float) -> str | None:
     """Return 'STOP_LOSS' / 'TAKE_PROFIT' kalau harga menembus level, selain itu None."""
     if action == "LONG":
@@ -227,13 +248,16 @@ async def _market_close(exchange, action: str, size: float) -> None:
     )
 
 
-async def _finalize_close(exchange, redis, pos: dict, exit_price: float, on_close_callback) -> None:
+async def _finalize_close(
+    exchange, redis, pos: dict, exit_price: float, on_close_callback,
+    exit_reason: str = "unknown",
+) -> None:
     try:
         await exchange.cancel_all_orders(settings.trading_symbol)
     except Exception:
         pass
     await _cancel_algo_orders()  # bersihkan leg algo yg tersisa (TP/SL pasangannya)
-    await _record_closed_trade(pos, exit_price)
+    await _record_closed_trade(pos, exit_price, exit_reason=exit_reason)
     await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
     await on_close_callback(pos, exit_price)
 
@@ -267,7 +291,11 @@ async def monitor_position(on_close_callback) -> None:
 
                 if not is_open:
                     # ditutup di luar sistem (manual / native stop / likuidasi)
-                    await _finalize_close(exchange, redis, pos, price, on_close_callback)
+                    reason = _infer_exit_reason(
+                        pos["action"], price, pos["stop_loss"], pos["take_profit"]
+                    )
+                    await _finalize_close(exchange, redis, pos, price, on_close_callback,
+                                          exit_reason=reason)
                 elif pos.get("native_protected"):
                     # Native SL/TP terdaftar di Binance (pakai MARK_PRICE). Jangan
                     # software-close di harga 'last' supaya tidak ke-trigger wick lebih
@@ -276,6 +304,7 @@ async def monitor_position(on_close_callback) -> None:
                 else:
                     hit = _breached(pos["action"], price, pos["stop_loss"], pos["take_profit"])
                     if hit:
+                        sw_reason = "sl_hit" if hit == "STOP_LOSS" else "tp_hit"
                         logger.warning(
                             "Software %s @ %.6f (entry=%.6f SL=%.6f TP=%.6f) — menutup posisi",
                             hit, price, pos["entry"], pos["stop_loss"], pos["take_profit"],
@@ -285,7 +314,8 @@ async def monitor_position(on_close_callback) -> None:
                         except Exception as e:
                             logger.error("Gagal menutup posisi (software stop): %s", e)
                         else:
-                            await _finalize_close(exchange, redis, pos, price, on_close_callback)
+                            await _finalize_close(exchange, redis, pos, price, on_close_callback,
+                                                  exit_reason=sw_reason)
             except Exception as e:
                 logger.warning("monitor_position error: %s", e)
         await asyncio.sleep(POLL_INTERVAL)
@@ -307,6 +337,7 @@ async def _monitor_paper(redis, pos: dict, on_close_callback) -> None:
     hit = _breached(pos["action"], price, pos["stop_loss"], pos["take_profit"])
     if not hit:
         return
+    paper_reason = "sl_hit" if hit == "STOP_LOSS" else "tp_hit"
     level = pos["stop_loss"] if hit == "STOP_LOSS" else pos["take_profit"]
     slip = bps_to_frac(settings.backtest_slippage_bps) if settings.backtest_enable_slippage else 0.0
     broker = PaperBroker(redis, slip_frac=slip, initial_balance=settings.paper_initial_balance)
@@ -314,12 +345,17 @@ async def _monitor_paper(redis, pos: dict, on_close_callback) -> None:
     exit_price = apply_exit_slippage(level, pos["action"], slip)
     logger.warning("[PAPER] %s @ %.6f (entry=%.6f SL=%.6f TP=%.6f) — closing virtual position",
                    hit, exit_price, pos["entry"], pos["stop_loss"], pos["take_profit"])
-    await _record_closed_trade(pos, exit_price, run_mode="paper")
+    await _record_closed_trade(pos, exit_price, run_mode="paper", exit_reason=paper_reason)
     await redis.delete(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}")
     await on_close_callback(pos, exit_price)
 
 
-async def _record_closed_trade(pos: dict, exit_price: float, run_mode: str = "live") -> None:
+async def _record_closed_trade(
+    pos: dict,
+    exit_price: float,
+    run_mode: str = "live",
+    exit_reason: str = "unknown",
+) -> None:
     from execution.orderbook import net_pnl_with_funding
 
     entry, size = pos["entry"], pos["size"]
@@ -343,14 +379,15 @@ async def _record_closed_trade(pos: dict, exit_price: float, run_mode: str = "li
             """INSERT INTO trades
                (symbol, direction, entry_price, exit_price, stop_loss, take_profit,
                 position_size, pnl_usdt, pnl_pct, entry_time, exit_time, run_mode,
-                decision_arm, funding_usdt)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                decision_arm, funding_usdt, exit_reason)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
                RETURNING id""",
             settings.trading_symbol, pos["action"],
             entry, exit_price, pos["stop_loss"], pos["take_profit"],
             size, pnl, pnl_pct,
             datetime.fromisoformat(pos["entry_time"]),
             datetime.now(timezone.utc), run_mode, settings.decision_arm, funding_paid,
+            exit_reason,
         )
         # Link the entry-time component scores to this realised trade (OPP-6). Degrade-safe:
         # a missing/failed attribution row never affects the trade record itself.
