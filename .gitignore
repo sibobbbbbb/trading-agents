@@ -9,3 +9,5 @@ venv/
 .env.local
 .env.prod
 *.log
+scripts/session_b_cache.json
+scripts/session_b_results.json
