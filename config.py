@@ -21,6 +21,7 @@ class RiskProfile(BaseModel):
 # Named profiles. `validation` is the conservative default used while the system's
 # edge is still unproven; `aggressive` preserves the original hard-coded values and
 # must be selected explicitly via RISK_PROFILE=aggressive.
+# Only these two profiles are valid. Any other value raises ValueError at startup.
 RISK_PROFILES: dict[str, "RiskProfile"] = {
     "validation": RiskProfile(
         max_loss_per_trade=0.01,
@@ -33,16 +34,6 @@ RISK_PROFILES: dict[str, "RiskProfile"] = {
         max_daily_drawdown=0.20,
         max_leverage=10,
         min_risk_reward=2.0,
-    ),
-    # For accounts < $20: risk% raised so position clears exchange min-notional,
-    # leverage kept at 3x (same as validation — no extra liquidation risk).
-    # max_daily_drawdown=0.50 reflects user's explicit acceptance of total loss.
-    "micro": RiskProfile(
-        max_loss_per_trade=0.15,
-        max_daily_drawdown=0.50,
-        max_leverage=3,
-        min_risk_reward=2.0,
-        max_consecutive_losses=3,
     ),
 }
 
@@ -87,7 +78,7 @@ class Settings(BaseSettings):
     futures_margin_mode: str = "isolated"  # "isolated" | "cross"
 
     # Risk profile selector: "validation" (conservative default) | "aggressive".
-    # Switching is explicit (env RISK_PROFILE=...) and logged at startup.
+    # Any other value raises ValueError at startup — no silent fallbacks.
     risk_profile: str = "validation"
 
     # Backtest realism (T1). Toggles let the impact of each friction be measured.
@@ -142,7 +133,12 @@ class Settings(BaseSettings):
 
     @property
     def active_risk_profile(self) -> RiskProfile:
-        return RISK_PROFILES.get(self.risk_profile, RISK_PROFILES["validation"])
+        if self.risk_profile not in RISK_PROFILES:
+            raise ValueError(
+                f"Unknown RISK_PROFILE={self.risk_profile!r}. "
+                f"Valid values: {list(RISK_PROFILES)}"
+            )
+        return RISK_PROFILES[self.risk_profile]
 
 
 settings = Settings()

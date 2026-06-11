@@ -1,6 +1,6 @@
 import pytest
 from agents.state import AccountState, TradeSignal, RiskDecisionStatus
-from config import RISK_PROFILES
+from config import RISK_PROFILES, Settings
 from risk.risk_gate import validate
 
 # The numeric sizing/leverage tests below assert exact figures that depend on the
@@ -143,6 +143,52 @@ def test_min_notional_rejects_without_inflating_size():
     assert d.status == RiskDecisionStatus.REJECT
     assert "min notional" in d.reason.lower()
     assert d.position_size == 0.0  # not inflated
+
+
+# ── A1: Risk profile registry (no micro, no silent fallback) ─────────────────────
+
+def test_micro_profile_removed():
+    assert "micro" not in RISK_PROFILES
+
+
+def test_only_valid_profiles_exist():
+    assert set(RISK_PROFILES.keys()) == {"validation", "aggressive"}
+
+
+def test_aggressive_profile_documented_values():
+    p = RISK_PROFILES["aggressive"]
+    assert p.max_loss_per_trade == 0.10
+    assert p.max_daily_drawdown == 0.20
+    assert p.max_leverage == 10
+    assert p.min_risk_reward == 2.0
+
+
+def test_unknown_profile_raises_at_startup():
+    s = Settings(risk_profile="micro")
+    with pytest.raises(ValueError, match="micro"):
+        _ = s.active_risk_profile
+
+
+def test_unknown_profile_typo_raises():
+    s = Settings(risk_profile="validaton")
+    with pytest.raises(ValueError, match="validaton"):
+        _ = s.active_risk_profile
+
+
+def test_validation_profile_still_loads():
+    s = Settings(risk_profile="validation")
+    p = s.active_risk_profile
+    assert p.max_loss_per_trade == 0.01
+    assert p.max_leverage == 3
+    assert p.max_daily_drawdown == 0.05
+
+
+def test_aggressive_profile_still_loads():
+    s = Settings(risk_profile="aggressive")
+    p = s.active_risk_profile
+    assert p.max_loss_per_trade == 0.10
+    assert p.max_leverage == 10
+    assert p.max_daily_drawdown == 0.20
 
 
 # ── Defence-in-depth: LLM text cannot bypass the gate (T6) ───────────────────────
