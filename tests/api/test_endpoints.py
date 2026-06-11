@@ -42,3 +42,37 @@ def test_macro_flag_rejects_invalid_value(client):
         json={"flag": "INVALID"},
     )
     assert resp.status_code == 422
+
+
+# ── A5: Production secret validation ─────────────────────────────────────────
+
+from api.main import _validate_production_secret
+from config import Settings
+
+
+def test_production_rejects_empty_key():
+    cfg = Settings(exchange_testnet=False, api_secret_key="")
+    with pytest.raises(RuntimeError, match="API_SECRET_KEY"):
+        _validate_production_secret(cfg)
+
+
+def test_production_rejects_dev_secret():
+    cfg = Settings(exchange_testnet=False, api_secret_key="dev_secret")
+    with pytest.raises(RuntimeError, match="API_SECRET_KEY"):
+        _validate_production_secret(cfg)
+
+
+def test_production_rejects_change_me_in_prod():
+    cfg = Settings(exchange_testnet=False, api_secret_key="change_me_in_prod")
+    with pytest.raises(RuntimeError, match="API_SECRET_KEY"):
+        _validate_production_secret(cfg)
+
+
+def test_testnet_allows_dev_secret():
+    cfg = Settings(exchange_testnet=True, api_secret_key="dev_secret")
+    _validate_production_secret(cfg)  # must not raise
+
+
+def test_production_allows_strong_key():
+    cfg = Settings(exchange_testnet=False, api_secret_key="s3cur3-r4nd0m-k3y-xyz")
+    _validate_production_secret(cfg)  # must not raise

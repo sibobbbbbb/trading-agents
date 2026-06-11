@@ -18,9 +18,26 @@ _background_tasks: set[asyncio.Task] = set()
 security = HTTPBearer(auto_error=False)
 KILL_SWITCH_KEY = "agent:kill_switch"
 
+_INSECURE_KEYS = ("", "dev_secret", "change_me_in_prod")
+
+
+def _validate_production_secret(cfg) -> None:
+    """Raise at startup if running in production with an insecure API key.
+
+    Only enforced when EXCHANGE_TESTNET=false so development/testnet/paper
+    workflows are not blocked by this check.
+    """
+    if not cfg.exchange_testnet and cfg.api_secret_key in _INSECURE_KEYS:
+        raise RuntimeError(
+            "API_SECRET_KEY is empty or uses an insecure default value "
+            f"({cfg.api_secret_key!r}). Set a strong secret before deploying "
+            "to production (EXCHANGE_TESTNET=false)."
+        )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _validate_production_secret(settings)
     await create_tables()
     yield
     await close_redis()
