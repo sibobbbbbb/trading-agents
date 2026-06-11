@@ -79,95 +79,114 @@ async def _apply_leverage(exchange: ccxtpro.Exchange, requested: int) -> int:
 async def execute_order(signal: TradeSignal, position_size: float, leverage: int = 1) -> dict | None:
     if await is_halted():
         return None
-    exchange = await get_exchange()
+
+    redis = await get_redis()
     symbol = settings.trading_symbol
+    lock_key = f"lock:execute:{symbol}"
 
-    # Guard data stale: kalau harga sinyal jauh dari harga pasar live, candle yang
-    # dipakai TA ketinggalan zaman → entry/SL/TP tidak valid. Lebih baik skip.
-    try:
-        ticker = await exchange.fetch_ticker(symbol)
-        live_price = float(ticker["last"])
-        if signal.entry > 0 and live_price > 0:
-            deviation = abs(live_price - signal.entry) / signal.entry
-            if deviation > MAX_ENTRY_DEVIATION:
-                logger.error(
-                    "Order dibatalkan: signal.entry %.6f melenceng %.1f%% dari harga live %.6f "
-                    "(data candle stale) — skip trade",
-                    signal.entry, deviation * 100, live_price,
-                )
-                return None
-    except Exception as e:
-        logger.warning("Cek deviasi harga gagal (%s) — lanjut tanpa guard", e)
-
-    actual_lev = await _apply_leverage(exchange, leverage)
-
-    # Cap size ke yang muat di margin tersedia pada leverage yang benar-benar aktif.
-    # Capping hanya mengecilkan posisi → max-loss ≤ target, jadi aman.
-    try:
-        bal = await exchange.fetch_balance()
-        free = float(bal["USDT"].get("free", 0))
-    except Exception as e:
-        logger.warning("fetch_balance gagal saat sizing: %s", e)
-        free = 0.0
-
-    if free > 0 and actual_lev > 0 and signal.entry > 0:
-        max_notional = free * MARGIN_BUFFER * actual_lev
-        max_size = max_notional / signal.entry
-        if position_size > max_size:
-            logger.warning(
-                "Cap size %.6f -> %.6f (lev %dx, free $%.2f) untuk cegah -2019",
-                position_size, max_size, actual_lev, free,
-            )
-            position_size = max_size
-
-    try:
-        position_size = float(exchange.amount_to_precision(symbol, position_size))
-    except Exception:
-        pass
-    if position_size <= 0:
-        logger.error("Size 0 setelah capping — order dibatalkan (margin tidak cukup)")
+    # Layer-a: per-symbol execution lock. Prevents two concurrent agent instances
+    # (e.g. two containers) from both passing the open_positions check before either
+    # has written its fill to Redis (the burst-fill bug that created trades 1–4).
+    acquired = await redis.set(lock_key, "1", nx=True, ex=60)
+    if not acquired:
+        logger.warning("execute_order: lock held for %s — concurrent execution, skipping", symbol)
         return None
 
-    side = "buy" if signal.action == "LONG" else "sell"
-
-    # Order-book depth guard (T5): never push more than book_depth_max_fraction of the
-    # depth available within MAX_ENTRY_DEVIATION; shrink the order or reject outright.
     try:
-        book = await exchange.fetch_order_book(symbol)
-        levels = book["asks"] if side == "buy" else book["bids"]
-        ref = float(levels[0][0]) if levels else 0.0
-        if ref > 0:
-            depth = depth_notional_within(levels, ref, MAX_ENTRY_DEVIATION, side)
-            intended = position_size * ref
-            allowed, reason = cap_notional_to_depth(intended, depth, settings.book_depth_max_fraction)
-            if reason:
-                logger.error("Order ditolak: %s (depth $%.2f, intended $%.2f)", reason, depth, intended)
-                return None
-            if allowed < intended:
-                new_size = float(exchange.amount_to_precision(symbol, allowed / ref))
-                logger.warning(
-                    "Depth guard: shrink size %.6f -> %.6f (intended $%.2f > %.0f%% of depth $%.2f, "
-                    "est. slippage if forced ~%.0f bps)",
-                    position_size, new_size, intended, settings.book_depth_max_fraction * 100,
-                    depth, (intended / depth) * 100 if depth else 0,
-                )
-                position_size = new_size
-                if position_size <= 0:
-                    logger.error("Size 0 setelah depth guard — order dibatalkan")
-                    return None
-    except Exception as e:
-        logger.warning("Depth guard dilewati (%s) — lanjut tanpa guard", e)
+        exchange = await get_exchange()
 
-    for attempt in range(MAX_RETRIES):
+        # Guard data stale: kalau harga sinyal jauh dari harga pasar live, candle yang
+        # dipakai TA ketinggalan zaman → entry/SL/TP tidak valid. Lebih baik skip.
         try:
-            filled = await _place_entry(exchange, symbol, side, position_size)
-            if filled:
-                return filled
+            ticker = await exchange.fetch_ticker(symbol)
+            live_price = float(ticker["last"])
+            if signal.entry > 0 and live_price > 0:
+                deviation = abs(live_price - signal.entry) / signal.entry
+                if deviation > MAX_ENTRY_DEVIATION:
+                    logger.error(
+                        "Order dibatalkan: signal.entry %.6f melenceng %.1f%% dari harga live %.6f "
+                        "(data candle stale) — skip trade",
+                        signal.entry, deviation * 100, live_price,
+                    )
+                    return None
+        except Exception as e:
+            logger.warning("Cek deviasi harga gagal (%s) — lanjut tanpa guard", e)
+
+        actual_lev = await _apply_leverage(exchange, leverage)
+
+        # Cap size ke yang muat di margin tersedia pada leverage yang benar-benar aktif.
+        # Capping hanya mengecilkan posisi → max-loss ≤ target, jadi aman.
+        try:
+            bal = await exchange.fetch_balance()
+            free = float(bal["USDT"].get("free", 0))
+        except Exception as e:
+            logger.warning("fetch_balance gagal saat sizing: %s", e)
+            free = 0.0
+
+        if free > 0 and actual_lev > 0 and signal.entry > 0:
+            max_notional = free * MARGIN_BUFFER * actual_lev
+            max_size = max_notional / signal.entry
+            if position_size > max_size:
+                logger.warning(
+                    "Cap size %.6f -> %.6f (lev %dx, free $%.2f) untuk cegah -2019",
+                    position_size, max_size, actual_lev, free,
+                )
+                position_size = max_size
+
+        try:
+            position_size = float(exchange.amount_to_precision(symbol, position_size))
         except Exception:
-            if attempt == MAX_RETRIES - 1:
-                raise
-            await asyncio.sleep(2 ** attempt)
-    return None
+            pass
+        if position_size <= 0:
+            logger.error("Size 0 setelah capping — order dibatalkan (margin tidak cukup)")
+            return None
+
+        side = "buy" if signal.action == "LONG" else "sell"
+
+        # Order-book depth guard (T5): never push more than book_depth_max_fraction of the
+        # depth available within MAX_ENTRY_DEVIATION; shrink the order or reject outright.
+        try:
+            book = await exchange.fetch_order_book(symbol)
+            levels = book["asks"] if side == "buy" else book["bids"]
+            ref = float(levels[0][0]) if levels else 0.0
+            if ref > 0:
+                depth = depth_notional_within(levels, ref, MAX_ENTRY_DEVIATION, side)
+                intended = position_size * ref
+                allowed, reason = cap_notional_to_depth(intended, depth, settings.book_depth_max_fraction)
+                if reason:
+                    logger.error("Order ditolak: %s (depth $%.2f, intended $%.2f)", reason, depth, intended)
+                    return None
+                if allowed < intended:
+                    new_size = float(exchange.amount_to_precision(symbol, allowed / ref))
+                    logger.warning(
+                        "Depth guard: shrink size %.6f -> %.6f (intended $%.2f > %.0f%% of depth $%.2f, "
+                        "est. slippage if forced ~%.0f bps)",
+                        position_size, new_size, intended, settings.book_depth_max_fraction * 100,
+                        depth, (intended / depth) * 100 if depth else 0,
+                    )
+                    position_size = new_size
+                    if position_size <= 0:
+                        logger.error("Size 0 setelah depth guard — order dibatalkan")
+                        return None
+        except Exception as e:
+            logger.warning("Depth guard dilewati (%s) — lanjut tanpa guard", e)
+
+        for attempt in range(MAX_RETRIES):
+            try:
+                filled = await _place_entry(exchange, symbol, side, position_size)
+                if filled:
+                    return filled
+            except Exception:
+                if attempt == MAX_RETRIES - 1:
+                    raise
+                await asyncio.sleep(2 ** attempt)
+        return None
+
+    finally:
+        try:
+            await redis.delete(lock_key)
+        except Exception:
+            pass
 
 
 async def _place_entry(exchange: ccxtpro.Exchange, symbol: str, side: str, size: float) -> dict | None:

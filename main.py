@@ -297,12 +297,31 @@ async def run_agent_loop(source: LiveDataSource, news_queue: asyncio.Queue) -> N
                     await _store_attribution(redis, settings.trading_symbol, ta_signal,
                                              sentiment_signal, onchain, whale, fear_greed_value, sig)
                 else:
+                    # Layer-b: write placeholder BEFORE sending the order so any
+                    # concurrent cycle (or second container) reads open_positions=1
+                    # and skips. attach_sl_tp() overwrites with real fill data on
+                    # success; on failure the placeholder is deleted in the finally.
+                    _pos_key = f"position:{settings.trading_symbol}"
+                    await redis.set(_pos_key, json.dumps({
+                        "symbol": settings.trading_symbol,
+                        "action": sig.action,
+                        "entry": sig.entry,
+                        "stop_loss": sig.stop_loss,
+                        "take_profit": sig.take_profit,
+                        "size": risk_decision.position_size,
+                        "entry_time": datetime.now(timezone.utc).isoformat(),
+                        "native_protected": False,
+                        "placeholder": True,
+                    }), ex=120)
+                    filled = None
                     try:
                         filled = await execute_order(sig, risk_decision.position_size, risk_decision.leverage)
                     except Exception as e:
                         logger.error("execute_order failed: %s", e)
                         await notify_error("execute_order", str(e))
-                        filled = None
+                    finally:
+                        if not filled:
+                            await redis.delete(_pos_key)
                     if filled:
                         try:
                             await attach_sl_tp(sig, filled["filled"], filled["average"])
