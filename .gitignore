@@ -12,3 +12,5 @@ venv/
 scripts/session_b_cache.json
 scripts/session_b_results.json
 scripts/session_c_results.json
+scripts/session_c1b_cache.json
+scripts/session_c1b_results.json
