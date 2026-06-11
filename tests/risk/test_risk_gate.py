@@ -145,6 +145,69 @@ def test_min_notional_rejects_without_inflating_size():
     assert d.position_size == 0.0  # not inflated
 
 
+# ── A3: Directional sanity checks + staleness guard ──────────────────────────────
+
+@pytest.mark.parametrize("action,entry,sl,tp,expected_reject_substring", [
+    # LONG: SL above entry is invalid
+    ("LONG",  100.0, 105.0, 120.0, "invalid_levels"),
+    # LONG: TP below entry is invalid (evidence: trade 5)
+    ("LONG",  100.0,  90.0,  95.0, "invalid_levels"),
+    # LONG: SL == entry is invalid (caught by stop_distance==0, but direction check first)
+    ("LONG",  100.0, 100.0, 120.0, "invalid_levels"),
+    # SHORT: SL below entry is invalid
+    ("SHORT", 100.0,  90.0,  80.0, "invalid_levels"),
+    # SHORT: TP above entry is invalid
+    ("SHORT", 100.0, 110.0, 105.0, "invalid_levels"),
+])
+def test_invalid_levels_rejected(action, entry, sl, tp, expected_reject_substring):
+    sig = TradeSignal(action=action, entry=entry, stop_loss=sl, take_profit=tp, confidence=0.8)
+    d = validate(sig, _account())
+    assert d.status == RiskDecisionStatus.REJECT
+    assert expected_reject_substring in d.reason
+
+
+def test_valid_long_levels_pass_direction_check():
+    # SL < entry < TP — should not be rejected by direction check
+    sig = TradeSignal(action="LONG", entry=100.0, stop_loss=95.0, take_profit=110.0, confidence=0.8)
+    d = validate(sig, _account())
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
+def test_valid_short_levels_pass_direction_check():
+    sig = TradeSignal(action="SHORT", entry=100.0, stop_loss=105.0, take_profit=90.0, confidence=0.8)
+    d = validate(sig, _account())
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
+def test_stale_entry_rejected_when_mark_price_far():
+    # entry 100, mark 103 → deviation 3% > 2% threshold
+    sig = _signal(entry=100.0, stop_loss=95.0, take_profit=110.0)
+    d = validate(sig, _account(), mark_price=103.0)
+    assert d.status == RiskDecisionStatus.REJECT
+    assert "stale_entry" in d.reason
+
+
+def test_stale_entry_accepted_within_threshold():
+    # entry 100, mark 101 → deviation 1% < 2% threshold
+    sig = _signal(entry=100.0, stop_loss=95.0, take_profit=110.0)
+    d = validate(sig, _account(), mark_price=101.0)
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
+def test_no_staleness_check_when_mark_price_none():
+    # mark_price=None must not affect existing behaviour
+    sig = _signal()
+    d = validate(sig, _account(), mark_price=None)
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
+def test_no_staleness_check_when_mark_price_zero():
+    # mark_price=0 guard: skip check, no div-by-zero
+    sig = _signal()
+    d = validate(sig, _account(), mark_price=0.0)
+    assert d.status == RiskDecisionStatus.APPROVE
+
+
 # ── A1: Risk profile registry (no micro, no silent fallback) ─────────────────────
 
 def test_micro_profile_removed():

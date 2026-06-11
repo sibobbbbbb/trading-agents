@@ -10,6 +10,7 @@ def validate(
     signal: TradeSignal,
     account: AccountState,
     profile: RiskProfile | None = None,
+    mark_price: float | None = None,
 ) -> RiskDecision:
     """Deterministic, non-bypassable risk gate.
 
@@ -41,6 +42,33 @@ def validate(
 
     if signal.entry <= 0:
         return RiskDecision.reject("invalid entry price")
+
+    # Directional sanity: levels must be geometrically consistent with direction.
+    # LONG: price is expected to rise → SL must be below entry, TP above entry.
+    # SHORT: price is expected to fall → SL must be above entry, TP below entry.
+    # Catches stale/inverted levels (evidence: trade 5, TP 62.801 < entry 73.619).
+    if signal.action == "LONG":
+        if not (signal.stop_loss < signal.entry < signal.take_profit):
+            return RiskDecision.reject(
+                f"invalid_levels: LONG requires SL < entry < TP "
+                f"(SL={signal.stop_loss} entry={signal.entry} TP={signal.take_profit})"
+            )
+    elif signal.action == "SHORT":
+        if not (signal.take_profit < signal.entry < signal.stop_loss):
+            return RiskDecision.reject(
+                f"invalid_levels: SHORT requires TP < entry < SL "
+                f"(TP={signal.take_profit} entry={signal.entry} SL={signal.stop_loss})"
+            )
+
+    # Staleness guard: reject if the signal entry price has drifted > 2% from the
+    # live mark price. Same threshold as execute_order's MAX_ENTRY_DEVIATION.
+    if mark_price is not None and mark_price > 0 and signal.entry > 0:
+        stale_pct = abs(signal.entry - mark_price) / mark_price
+        if stale_pct > 0.02:
+            return RiskDecision.reject(
+                f"stale_entry: signal entry {signal.entry:.4f} deviates "
+                f"{stale_pct:.1%} from mark {mark_price:.4f} (> 2%)"
+            )
 
     stop_distance = abs(signal.entry - signal.stop_loss)
     if stop_distance == 0:
