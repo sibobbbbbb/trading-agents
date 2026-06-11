@@ -11,3 +11,4 @@ venv/
 *.log
 scripts/session_b_cache.json
 scripts/session_b_results.json
+scripts/session_c_results.json
