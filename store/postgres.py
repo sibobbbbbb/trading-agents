@@ -104,6 +104,21 @@ ALTER TABLE backtest_results ADD COLUMN IF NOT EXISTS is_out_of_sample BOOLEAN;
 ALTER TABLE trades ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
 ALTER TABLE agent_decisions ADD COLUMN IF NOT EXISTS decision_arm VARCHAR(20) NOT NULL DEFAULT 'ta_plus_llm';
 
+-- LEGACY COLUMNS (signal-stack cleanup, TASK_REPO_CLEANUP.md): the LLM reasoning
+-- layer, sentiment engine, and decision-arm A/B test were removed after testing
+-- found them neutral-to-negative. Their columns (agent_decisions.ta_bias,
+-- agent_decisions.sentiment_score, trades/agent_decisions/decision_audit
+-- .decision_arm, the decision_audit table, sentiment_cache, and the
+-- whale/onchain/fear_greed/sentiment columns of signal_attribution) are KEPT for
+-- historical rows but are NO LONGER WRITTEN. New rows leave them NULL — hence the
+-- NOT NULL/DEFAULT drop below.
+ALTER TABLE trades ALTER COLUMN decision_arm DROP NOT NULL;
+ALTER TABLE trades ALTER COLUMN decision_arm DROP DEFAULT;
+ALTER TABLE agent_decisions ALTER COLUMN decision_arm DROP NOT NULL;
+ALTER TABLE agent_decisions ALTER COLUMN decision_arm DROP DEFAULT;
+ALTER TABLE decision_audit ALTER COLUMN decision_arm DROP NOT NULL;
+ALTER TABLE decision_audit ALTER COLUMN decision_arm DROP DEFAULT;
+
 -- Funding attribution on realised PnL (T5).
 ALTER TABLE trades ADD COLUMN IF NOT EXISTS funding_usdt NUMERIC;
 

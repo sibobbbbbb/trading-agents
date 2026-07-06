@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from ingestion.types import OHLCV, NewsItem
+from ingestion.types import OHLCV
 from store.redis_client import get_redis
 
 
@@ -24,17 +24,3 @@ class LiveDataSource:
                 volume=float(d["volume"]),
             ))
         return candles
-
-    async def get_news(self, symbol: str) -> list[NewsItem]:
-        redis = await get_redis()
-        key = f"news:queue:{symbol}"
-        raw = await redis.lrange(key, 0, 19)
-        items = []
-        for r in raw:
-            d = json.loads(r)
-            items.append(NewsItem(
-                id=d["id"], title=d["title"], url=d["url"],
-                published_at=datetime.fromisoformat(d["published_at"]),
-                currencies=d.get("currencies", []),
-            ))
-        return items

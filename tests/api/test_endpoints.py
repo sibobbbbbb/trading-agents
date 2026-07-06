@@ -35,15 +35,6 @@ def test_halt_with_auth(client):
     assert resp.json()["status"] == "halted"
 
 
-def test_macro_flag_rejects_invalid_value(client):
-    resp = client.post(
-        "/agent/macro-flag",
-        headers={"Authorization": "Bearer dev_secret"},
-        json={"flag": "INVALID"},
-    )
-    assert resp.status_code == 422
-
-
 # ── A5: Production secret validation ─────────────────────────────────────────
 
 from api.main import _validate_production_secret

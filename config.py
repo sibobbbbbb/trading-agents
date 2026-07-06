@@ -47,22 +47,6 @@ class Settings(BaseSettings):
     exchange_api_secret: str = ""
     trading_symbol: str = "BTCUSDT"
 
-    # LLM provider: "openrouter" | "nvidia"
-    llm_provider: str = "openrouter"
-
-    # OpenRouter
-    llm_api_key: str = ""
-    sentiment_llm_model: str = "openrouter/deepseek/deepseek-v4-flash"
-    reasoning_llm_model: str = "openrouter/deepseek/deepseek-v4-pro"
-
-    # NVIDIA NIM (free tier — https://integrate.api.nvidia.com/v1)
-    nvidia_api_key: str = ""
-    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_reasoning_model: str = "deepseek-ai/deepseek-v4-pro"
-    nvidia_sentiment_model: str = "deepseek-ai/deepseek-v4-pro"
-
-    min_signal_confidence: float = 0.60
-
     redis_url: str = "redis://localhost:6379"
     database_url: str = "postgresql://trader:trader@localhost:5432/trading"
 
@@ -71,8 +55,6 @@ class Settings(BaseSettings):
 
     api_secret_key: str = "dev_secret"
     api_port: int = 8000
-
-    news_poll_interval_seconds: int = 300
 
     futures_leverage: int = 3
     futures_margin_mode: str = "isolated"  # "isolated" | "cross"
@@ -86,16 +68,6 @@ class Settings(BaseSettings):
     backtest_enable_slippage: bool = True
     backtest_enable_funding: bool = True
 
-    # A/B attribution arm (T7): "ta_plus_llm" (LLM reasoning) | "ta_only" (deterministic
-    # TA-bias decision, no LLM). Lets us measure whether the LLM layer earns its tokens.
-    decision_arm: str = "ta_plus_llm"
-
-    # Reasoning architecture (OPP-5): "monolithic" (single reasoning_node LLM call,
-    # default) | "subagent" (specialized per-domain interpreters + synthesizer with a
-    # deterministic HOLD gate). Opt-in so default behaviour is unchanged.
-    reasoning_mode: str = "monolithic"
-    subagent_hold_threshold: int = 2         # |net| below this -> HOLD without an LLM synth call
-
     # Run mode (T3): "live" (real orders) | "paper" (virtual broker, real decision path).
     run_mode: str = "live"
     paper_initial_balance: float = 1000.0
@@ -104,32 +76,6 @@ class Settings(BaseSettings):
     book_depth_max_fraction: float = 0.10   # order notional <= this fraction of book depth within MAX_ENTRY_DEVIATION
     entry_order_type: str = "market"         # "market" | "limit_postonly" (maker entry, falls back to market)
     entry_limit_timeout_seconds: float = 10.0  # post-only limit wait before market fallback
-
-    # External context signals (FinceptTerminal-inspired). All advisory — fed into the
-    # reasoning prompt and metrics, never gating an order on their own.
-    hyperliquid_enabled: bool = True         # pull HYPE funding/OI from HyperLiquid's own DEX
-    fred_api_key: str = ""                    # free key from https://fred.stlouisfed.org/docs/api/api_key.html ("" = skip)
-    fred_refresh_seconds: int = 21600        # macro regime cache TTL (FRED data is daily; 6h)
-    vol_target_annual: float = 0.80          # vol-targeting reference (annualised) for advisory sizing fraction
-
-    # Crypto Fear & Greed Index (OPP-2) — free, no key. Contrarian macro-sentiment read
-    # for the reasoning prompt + metrics. Advisory only; never gates an order.
-    fear_greed_enabled: bool = True
-    fear_greed_refresh_seconds: int = 3600   # index updates ~daily; cache hourly
-
-    # Hyperliquid on-chain analytics (OPP-3) — free, no key. Taker order-flow imbalance
-    # + premium skew from HYPE's own DEX. Advisory only; never gates an order.
-    onchain_enabled: bool = True
-
-    # Whale / smart-money tracking (OPP-1) — free, no key. Large taker prints from HYPE's
-    # own DEX. Advisory only; never gates an order.
-    whale_enabled: bool = True
-    whale_min_notional: float = 50000.0      # USD notional above which a print is whale-sized
-
-    # NeuroAPI external intelligence (OPP-4) — OPTIONAL / opt-in. Empty key = fully off
-    # (no HTTP call). Secondary advisory context only; never a scoring component.
-    neuroapi_key: str = ""
-    neuroapi_base: str = "https://api.neurobro.ai"
 
     @property
     def active_risk_profile(self) -> RiskProfile:

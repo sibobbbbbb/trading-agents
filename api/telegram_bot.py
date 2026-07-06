@@ -17,13 +17,11 @@ logger = logging.getLogger(__name__)
 
 _BASE = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
 _OFFSET_KEY = "telegram:bot_offset"
-_AWAIT_CHECK_TTL = 120  # detik — berapa lama bot nunggu simbol setelah /check
 
 _HELP_TEXT = (
     "🤖 <b>Perintah Bot Trading</b>\n\n"
     "/status — Status agent + balance\n"
     "/positions — Detail posisi terbuka\n"
-    "/check — Cek TA + sentiment koin (mis. <code>/check BTCUSDT.P</code>)\n"
     "/performance — Win rate &amp; PnL 7d/30d\n"
     "/attribution [hari] — Signal source paling profitable\n"
     "/halt — Hentikan trading (kill switch ON)\n"
@@ -159,49 +157,6 @@ async def _cmd_close(client: httpx.AsyncClient, chat_id: int) -> None:
                      f"❌ Error saat menutup posisi:\n<code>{html.escape(str(e)[:300])}</code>")
 
 
-async def _cmd_check(client: httpx.AsyncClient, chat_id: int, symbol: str) -> None:
-    """On-demand TA + sentiment untuk satu simbol. Terisolasi dari live trading."""
-    from engines.on_demand import analyze_symbol
-    from engines.types import Bias
-
-    await _reply(client, chat_id, f"🔍 Menganalisa <b>{html.escape(symbol)}</b>...")
-    try:
-        r = await analyze_symbol(symbol)
-    except ValueError as e:
-        await _reply(client, chat_id, f"⚠️ {html.escape(str(e))}")
-        return
-    except Exception as e:
-        await _reply(client, chat_id,
-                     f"❌ Gagal analisa:\n<code>{html.escape(str(e)[:300])}</code>")
-        return
-
-    ta = r.ta
-    bias_emoji = {Bias.BULLISH: "🟢", Bias.BEARISH: "🔴", Bias.NEUTRAL: "⚪"}.get(ta.bias, "⚪")
-    if r.sentiment_score > 0.2:
-        s_emoji = "🟢"
-    elif r.sentiment_score < -0.2:
-        s_emoji = "🔴"
-    else:
-        s_emoji = "⚪"
-
-    trend = "di atas" if r.price > ta.ema200 else "di bawah"
-    await _reply(client, chat_id,
-                 f"📊 <b>{r.symbol}</b>  —  <code>${r.price:.4f}</code>\n"
-                 f"\n<b>Struktur Chart (1h):</b>\n"
-                 f"  Bias   : {bias_emoji} {ta.bias.value}\n"
-                 f"  Trend  : harga {trend} EMA200 (<code>${ta.ema200:.4f}</code>)\n"
-                 f"  EMA9/21: <code>${ta.ema9:.4f}</code> / <code>${ta.ema21:.4f}</code>\n"
-                 f"  RSI    : <code>{ta.rsi:.1f}</code>  |  ADX: <code>{ta.adx:.1f}</code>\n"
-                 f"  MACD   : <code>{ta.macd_hist:+.4f}</code> (hist)\n"
-                 f"  Support: <code>${ta.support:.4f}</code>\n"
-                 f"  Resist : <code>${ta.resistance:.4f}</code>\n"
-                 f"  Vol    : <code>{ta.volume_ratio:.2f}x</code> rata-rata\n"
-                 f"\n<b>Sentiment:</b>\n"
-                 f"  Skor   : {s_emoji} <code>{r.sentiment_score:+.2f}</code>\n"
-                 f"  {html.escape(r.sentiment_summary[:160])}\n"
-                 f"\n<i>ℹ️ Hanya analisa — tidak memengaruhi trading.</i>")
-
-
 def _fmt_metrics(m: dict) -> str:
     if not m["total_trades"]:
         return "  (belum ada trade)"
@@ -214,20 +169,18 @@ def _fmt_metrics(m: dict) -> str:
 
 
 async def _fetch_closed_trades(days: int) -> list[dict]:
-    """Closed trades (exit_time set) for the trading symbol within the last `days`, each
-    left-joined to its entry-time attribution scores. Returns plain dicts for the pure
-    monitoring.attribution helpers."""
+    """Closed trades (exit_time set) for the trading symbol within the last `days`.
+    Returns plain dicts for the pure monitoring.attribution helpers. (The
+    signal_attribution join died with the removed signal layers.)"""
     from store.postgres import get_pool
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """SELECT t.entry_price, t.stop_loss, t.position_size, t.pnl_usdt, t.exit_time,
-                      t.direction, t.decision_arm, sa.ta_bias, sa.sentiment_score, sa.net_score
-                 FROM trades t
-                 LEFT JOIN signal_attribution sa ON sa.trade_id = t.id
-                WHERE t.symbol = $1 AND t.exit_time IS NOT NULL
-                  AND t.exit_time >= NOW() - ($2 || ' days')::interval
-                ORDER BY t.exit_time DESC""",
+            """SELECT entry_price, stop_loss, position_size, pnl_usdt, exit_time, direction
+                 FROM trades
+                WHERE symbol = $1 AND exit_time IS NOT NULL
+                  AND exit_time >= NOW() - ($2 || ' days')::interval
+                ORDER BY exit_time DESC""",
             settings.trading_symbol, str(days),
         )
     return [dict(r) for r in rows]
@@ -270,12 +223,8 @@ async def _cmd_attribution(client: httpx.AsyncClient, chat_id: int, days: int) -
         return
 
     lines = [f"🧮 <b>Attribution — {settings.trading_symbol} ({days}d)</b>"]
-    for label, key in (("Decision arm", "decision_arm"), ("Direction", "direction"), ("TA bias", "ta_bias")):
+    for label, key in (("Direction", "direction"),):
         buckets = attribution_by(trades, key)
-        # skip a dimension that is entirely unattributed (e.g. ta_bias before any
-        # attribution rows exist)
-        if set(buckets) == {"unknown"} and key == "ta_bias":
-            continue
         lines.append(f"\n<b>{label}:</b>")
         for name, m in rank_buckets(buckets, "expectancy_usdt"):
             lines.append(
@@ -294,14 +243,7 @@ async def _handle(client: httpx.AsyncClient, message: dict) -> None:
     if str(chat_id) != str(settings.telegram_chat_id):
         return  # abaikan chat yang tidak diotorisasi
 
-    redis = await get_redis()
-    await_key = f"telegram:await_check:{chat_id}"
-
     if not text.startswith("/"):
-        # Pesan biasa: kalau habis /check tanpa simbol, perlakukan teks ini sbg simbol.
-        if text and await redis.exists(await_key):
-            await redis.delete(await_key)
-            await _cmd_check(client, chat_id, text.split()[0])
         return
 
     # Strip @botname suffix dan normalize
@@ -313,14 +255,6 @@ async def _handle(client: httpx.AsyncClient, message: dict) -> None:
         await _cmd_status(client, chat_id)
     elif cmd == "positions":
         await _cmd_positions(client, chat_id)
-    elif cmd == "check":
-        parts = text.split()
-        if len(parts) >= 2:
-            await _cmd_check(client, chat_id, parts[1])
-        else:
-            await redis.setex(await_key, _AWAIT_CHECK_TTL, "1")
-            await _reply(client, chat_id,
-                         "🔍 Kirim simbol yang mau dicek (mis. <code>BTCUSDT.P</code> atau <code>ETHUSDT</code>).")
     elif cmd == "performance":
         await _cmd_performance(client, chat_id)
     elif cmd == "attribution":

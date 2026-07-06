@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -15,16 +15,6 @@ class OHLCV:
     volume: float
 
 
-@dataclass
-class NewsItem:
-    id: str
-    title: str
-    url: str
-    published_at: datetime
-    currencies: list[str] = field(default_factory=list)
-
-
 @runtime_checkable
 class DataSource(Protocol):
     async def get_candles(self, symbol: str, timeframe: str, limit: int) -> list[OHLCV]: ...
-    async def get_news(self, symbol: str) -> list[NewsItem]: ...

@@ -123,5 +123,41 @@ signal architecture changes substantially.
 |------|----------|--------|
 | **Postgres tunnel auth failure** | HIGH — blocks any VM data work | `asyncpg.exceptions.InvalidPasswordError` at localhost:5433. Docker-compose specifies `POSTGRES_PASSWORD: trader` but the running container rejected these credentials during the C1b.2 session. Must be diagnosed and fixed before the next measurement session. See [SESSION_C1B2_ARM_COMPARISON.md §Infrastructure Notes](docs/SESSION_C1B2_ARM_COMPARISON.md). |
 | **Open SHORT position (trade 12)** | CONFIRM CLOSED | At last check (2026-06-11), a SHORT @ 53.264 was open on testnet. Kill switch was set. Operator must confirm this position was closed before the VM is paused. See [DIAGNOSIS_RESULTS.md §F0](docs/DIAGNOSIS_RESULTS.md). |
-| **openrouter/owl-alpha model pinning** | MEDIUM | C1b.2 used `openrouter/owl-alpha` which is an unpinned preview model. Any resumed work must re-validate the reasoning node against whatever model is then available — owl-alpha may be deprecated or have changed behaviour. |
+| **openrouter/owl-alpha model pinning** | ~~MEDIUM~~ OBSOLETE | Resolved by removal: the LLM reasoning layer was deleted in the 2026-07 signal-stack cleanup (see §6). |
 | **Runbook / pause procedure** | DONE | See [docs/RUNBOOK_PAUSE_RESUME.md](docs/RUNBOOK_PAUSE_RESUME.md). |
+
+---
+
+## 6. Changelog — Signal-Stack Cleanup (2026-07-07, `TASK_REPO_CLEANUP.md`)
+
+Executed on branch `cleanup/signal-stack-removal`, merged to `main`. The repo is
+now validated, signal-source-agnostic infrastructure only; the agent runs with
+`NullSignalSource` (loop alive, decisions logged, **no trades by design**) until
+a validated detector stack is plugged into `engines/signal_source.py`.
+
+**Removed (evidence in parentheses):**
+- LLM reasoning layer + llm/ + sub-agent pipeline OPP-5 (C1b.2: ta_plus_llm ≤ ta_only)
+- Sentiment engine + news pipeline + sentiment cache (no edge shown, C1b.2)
+- Advisory engines OPP-1..4: whale, on-chain, NeuroAPI, Fear & Greed; FRED macro;
+  Hyperliquid ingestion (advisory-only, never validated)
+- TA vote stack `engines/ta_engine.py` (Session B/C1b: PF ~0.87, structural NO-GO);
+  pure helpers preserved in `engines/indicators.py` (EMA, Wilder ATR, swing levels)
+- On-demand `/check`, `/agent/macro-flag`, decision-arm A/B plumbing
+- Deps pruned: litellm, dspy-ai, pandas-ta
+
+**Kept untouched:** risk gate + profiles, execution stack (native SL/TP, paper
+broker, burst-fill guard, depth guard), backtest engine (walk-forward, friction),
+ws ingestion, store, edge metrics, all evidence docs/scripts.
+
+**Restructure:** graph is now `signal → risk_gate → log`; `SignalSource` protocol
+(`compute_signal(candles, MarketContext) -> TradeSignal | None`) is the single
+signal entry point. Legacy Postgres columns retained for historical rows but no
+longer written (documented in `store/postgres.py`).
+
+**Verification:** 197 tests green; `docker compose up` boots; live-agent ran
+overnight on NullSignalSource (17 cycles, all HOLD→REJECT, zero trades);
+`/health`, `/agent/status`, kill-switch halt/resume verified working.
+
+**Next:** deterministic detector stack (EMA 13/21, fib golden pocket, deviation,
+liquidity sweep, engulfing) as its own pre-registered task, evaluated against the
+§4 reopening gate.
