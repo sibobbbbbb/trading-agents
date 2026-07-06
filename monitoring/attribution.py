@@ -44,12 +44,6 @@ def sentiment_bucket(score: float) -> str:
     return "neutral"
 
 
-def fear_greed_bucket(value: int) -> str:
-    """Bucket a 0..100 Fear & Greed value into the standard bands."""
-    from ingestion.fear_greed import classify_fear_greed
-    return classify_fear_greed(value)
-
-
 def attribution_by(trades: list[dict], key: str) -> dict[str, dict]:
     """Group trades by row[key] (missing -> 'unknown') and compute edge metrics per
     group. Returns {group_label: edge_metrics}."""

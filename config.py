@@ -77,32 +77,6 @@ class Settings(BaseSettings):
     entry_order_type: str = "market"         # "market" | "limit_postonly" (maker entry, falls back to market)
     entry_limit_timeout_seconds: float = 10.0  # post-only limit wait before market fallback
 
-    # External context signals (FinceptTerminal-inspired). All advisory — fed into the
-    # reasoning prompt and metrics, never gating an order on their own.
-    hyperliquid_enabled: bool = True         # pull HYPE funding/OI from HyperLiquid's own DEX
-    fred_api_key: str = ""                    # free key from https://fred.stlouisfed.org/docs/api/api_key.html ("" = skip)
-    fred_refresh_seconds: int = 21600        # macro regime cache TTL (FRED data is daily; 6h)
-    vol_target_annual: float = 0.80          # vol-targeting reference (annualised) for advisory sizing fraction
-
-    # Crypto Fear & Greed Index (OPP-2) — free, no key. Contrarian macro-sentiment read
-    # for the reasoning prompt + metrics. Advisory only; never gates an order.
-    fear_greed_enabled: bool = True
-    fear_greed_refresh_seconds: int = 3600   # index updates ~daily; cache hourly
-
-    # Hyperliquid on-chain analytics (OPP-3) — free, no key. Taker order-flow imbalance
-    # + premium skew from HYPE's own DEX. Advisory only; never gates an order.
-    onchain_enabled: bool = True
-
-    # Whale / smart-money tracking (OPP-1) — free, no key. Large taker prints from HYPE's
-    # own DEX. Advisory only; never gates an order.
-    whale_enabled: bool = True
-    whale_min_notional: float = 50000.0      # USD notional above which a print is whale-sized
-
-    # NeuroAPI external intelligence (OPP-4) — OPTIONAL / opt-in. Empty key = fully off
-    # (no HTTP call). Secondary advisory context only; never a scoring component.
-    neuroapi_key: str = ""
-    neuroapi_base: str = "https://api.neurobro.ai"
-
     @property
     def active_risk_profile(self) -> RiskProfile:
         if self.risk_profile not in RISK_PROFILES:

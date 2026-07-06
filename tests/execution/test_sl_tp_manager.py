@@ -70,3 +70,48 @@ def test_short_take_profit_breach():
 
 def test_short_inside_range_no_breach():
     assert _breached("SHORT", 100.0, stop_loss=104.0, take_profit=90.0) is None
+
+
+# ── _record_closed_trade robustness (moved from GATE 6 when the advisory-engine
+#    degradation suite was removed with its engines) ─────────────────────────────
+
+def test_record_closed_trade_records_trade(monkeypatch):
+    import asyncio
+    import execution.sl_tp_manager as sl
+
+    class _FakeConn:
+        def __init__(self):
+            self.trade_recorded = False
+
+        async def fetchval(self, *a, **k):
+            self.trade_recorded = True
+            return 123  # trade_id
+
+    class _FakeAcquire:
+        def __init__(self, conn):
+            self._conn = conn
+
+        async def __aenter__(self):
+            return self._conn
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakePool:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def acquire(self):
+            return _FakeAcquire(self._conn)
+
+    conn = _FakeConn()
+
+    async def fake_pool():
+        return _FakePool(conn)
+
+    monkeypatch.setattr(sl, "get_pool", fake_pool)
+
+    pos = {"entry": 50.0, "size": 1.0, "action": "LONG", "stop_loss": 49.0,
+           "take_profit": 52.0, "entry_time": "2026-06-10T00:00:00+00:00"}
+    asyncio.run(sl._record_closed_trade(pos, exit_price=51.0, run_mode="paper"))
+    assert conn.trade_recorded is True
