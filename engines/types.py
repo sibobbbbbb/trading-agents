@@ -1,3 +1,9 @@
+"""LEGACY types of the removed TA vote stack (TASK_REPO_CLEANUP.md).
+
+Bias/TASignal are kept ONLY because the frozen evidence scripts under
+scripts/session_* import them; no live code consumes them. New signal code
+uses agents.state.TradeSignal via engines/signal_source.py instead.
+"""
 from dataclasses import dataclass
 from enum import Enum
 
