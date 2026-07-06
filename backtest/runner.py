@@ -9,7 +9,6 @@ from backtest.results import save_results, INITIAL_EQUITY
 from backtest.friction import (
     apply_entry_slippage, apply_exit_slippage, funding_payment, bps_to_frac,
 )
-from backtest.sentiment_cache import PostgresSentimentCache
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -40,7 +39,6 @@ async def run(
     await source.load(timeframe)
     if enable_funding:
         await source.load_funding()
-    cache = PostgresSentimentCache()
 
     graph = build_graph()
     equity = INITIAL_EQUITY
@@ -55,7 +53,6 @@ async def run(
     last_funding_time = None
     first_price: float | None = None
     last_price: float | None = None
-    news_warned = False
 
     while source.has_next():
         candle = source.advance()
@@ -133,19 +130,11 @@ async def run(
             first_price = candle.close
         last_price = candle.close
 
-        news = await source.get_news(symbol)
-        if not news and not news_warned:
-            logger.info("No historical news archive — sentiment=NEUTRAL for all cycles "
-                        "(sentiment-enabled backtest is a separate, explicitly-flagged mode)")
-            news_warned = True
-
         state = AgentState(
             symbol=symbol,
             candles_1h=candles,
-            news=news,
             account=AccountState(equity, equity, daily_pnl_pct, 1 if (open_trade or pending) else 0, 5.0),
             run_mode="backtest",
-            sentiment_cache=cache,
         )
         result = await graph.ainvoke(state)
 
