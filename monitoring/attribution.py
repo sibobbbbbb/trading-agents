@@ -1,11 +1,13 @@
-"""Signal performance attribution (OPP-6, Neuroarena-inspired).
+"""Trade performance slicing (OPP-6 survivor, TASK_REPO_CLEANUP.md).
 
-edge.py answers "is the strategy profitable overall?". This answers "WHICH signal
-source / regime is profitable?" — by slicing closed trades into buckets (decision arm,
-direction, sentiment band, fear-greed band, ...) and computing the same edge metrics per
-bucket, plus N-day period summaries. Pure functions over trade-row dicts so they stay
-testable and reusable across the Telegram commands and Grafana panels. Reuses
+edge.py answers "is the strategy profitable overall?". This slices closed trades
+into buckets (e.g. direction) and computes the same edge metrics per bucket, plus
+N-day period summaries. Pure functions over trade-row dicts so they stay testable
+and reusable across the Telegram commands and Grafana panels. Reuses
 edge.compute_edge_metrics rather than re-deriving win-rate / expectancy.
+The removed-layer bucket helpers (sentiment band, fear-greed band, decision arm,
+TA bias) died with their signal sources; historical signal_attribution rows remain
+queryable in Postgres.
 """
 from __future__ import annotations
 
@@ -26,22 +28,6 @@ def filter_recent(trades: list[dict], now: datetime, days: int) -> list[dict]:
         if exit_time >= cutoff:
             out.append(t)
     return out
-
-
-def ta_bias_to_score(bias: str | None) -> int:
-    """Map a TA bias enum value to its directional integer for signal_attribution
-    (GATE 4 / OPP-6). BULLISH=+1, BEARISH=-1; anything else (NEUTRAL, missing, garbage)
-    degrades to 0 so a bad value never raises at trade-record time."""
-    return {"BULLISH": 1, "BEARISH": -1}.get(bias or "", 0)
-
-
-def sentiment_bucket(score: float) -> str:
-    """Bucket a -1..1 sentiment score into positive / neutral / negative."""
-    if score > 0.2:
-        return "positive"
-    if score < -0.2:
-        return "negative"
-    return "neutral"
 
 
 def attribution_by(trades: list[dict], key: str) -> dict[str, dict]:

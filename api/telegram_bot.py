@@ -169,20 +169,18 @@ def _fmt_metrics(m: dict) -> str:
 
 
 async def _fetch_closed_trades(days: int) -> list[dict]:
-    """Closed trades (exit_time set) for the trading symbol within the last `days`, each
-    left-joined to its entry-time attribution scores. Returns plain dicts for the pure
-    monitoring.attribution helpers."""
+    """Closed trades (exit_time set) for the trading symbol within the last `days`.
+    Returns plain dicts for the pure monitoring.attribution helpers. (The
+    signal_attribution join died with the removed signal layers.)"""
     from store.postgres import get_pool
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """SELECT t.entry_price, t.stop_loss, t.position_size, t.pnl_usdt, t.exit_time,
-                      t.direction, t.decision_arm, sa.ta_bias, sa.sentiment_score, sa.net_score
-                 FROM trades t
-                 LEFT JOIN signal_attribution sa ON sa.trade_id = t.id
-                WHERE t.symbol = $1 AND t.exit_time IS NOT NULL
-                  AND t.exit_time >= NOW() - ($2 || ' days')::interval
-                ORDER BY t.exit_time DESC""",
+            """SELECT entry_price, stop_loss, position_size, pnl_usdt, exit_time, direction
+                 FROM trades
+                WHERE symbol = $1 AND exit_time IS NOT NULL
+                  AND exit_time >= NOW() - ($2 || ' days')::interval
+                ORDER BY exit_time DESC""",
             settings.trading_symbol, str(days),
         )
     return [dict(r) for r in rows]
@@ -225,12 +223,8 @@ async def _cmd_attribution(client: httpx.AsyncClient, chat_id: int, days: int) -
         return
 
     lines = [f"🧮 <b>Attribution — {settings.trading_symbol} ({days}d)</b>"]
-    for label, key in (("Decision arm", "decision_arm"), ("Direction", "direction"), ("TA bias", "ta_bias")):
+    for label, key in (("Direction", "direction"),):
         buckets = attribution_by(trades, key)
-        # skip a dimension that is entirely unattributed (e.g. ta_bias before any
-        # attribution rows exist)
-        if set(buckets) == {"unknown"} and key == "ta_bias":
-            continue
         lines.append(f"\n<b>{label}:</b>")
         for name, m in rank_buckets(buckets, "expectancy_usdt"):
             lines.append(

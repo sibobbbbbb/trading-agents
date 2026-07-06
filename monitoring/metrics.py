@@ -10,13 +10,13 @@ graph_latency_seconds = Histogram(
     buckets=[0.5, 1, 2, 5, 10, 30],
 )
 
-# Strategy-edge gauges (T7), labelled by decision arm + run_mode so TA-only vs TA+LLM
-# (and live vs paper) can be compared in Grafana.
-edge_expectancy_usdt = Gauge("agent_edge_expectancy_usdt", "Expectancy per trade (USDT)", ["arm", "run_mode"])
-edge_profit_factor = Gauge("agent_edge_profit_factor", "Profit factor", ["arm", "run_mode"])
-edge_win_rate = Gauge("agent_edge_win_rate", "Win rate (0..1)", ["arm", "run_mode"])
-edge_avg_r = Gauge("agent_edge_avg_r", "Average R multiple", ["arm", "run_mode"])
-edge_total_trades = Gauge("agent_edge_total_trades", "Closed trade count", ["arm", "run_mode"])
+# Strategy-edge gauges (T7), labelled by run_mode so live vs paper can be
+# compared in Grafana. (The decision-arm label died with the LLM A/B test.)
+edge_expectancy_usdt = Gauge("agent_edge_expectancy_usdt", "Expectancy per trade (USDT)", ["run_mode"])
+edge_profit_factor = Gauge("agent_edge_profit_factor", "Profit factor", ["run_mode"])
+edge_win_rate = Gauge("agent_edge_win_rate", "Win rate (0..1)", ["run_mode"])
+edge_avg_r = Gauge("agent_edge_avg_r", "Average R multiple", ["run_mode"])
+edge_total_trades = Gauge("agent_edge_total_trades", "Closed trade count", ["run_mode"])
 
 # Candle-derived risk context: realised volatility and parametric VaR.
 # Surfaced for Grafana; never gate orders.
