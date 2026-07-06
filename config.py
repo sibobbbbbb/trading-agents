@@ -47,22 +47,6 @@ class Settings(BaseSettings):
     exchange_api_secret: str = ""
     trading_symbol: str = "BTCUSDT"
 
-    # LLM provider: "openrouter" | "nvidia"
-    llm_provider: str = "openrouter"
-
-    # OpenRouter
-    llm_api_key: str = ""
-    sentiment_llm_model: str = "openrouter/deepseek/deepseek-v4-flash"
-    reasoning_llm_model: str = "openrouter/deepseek/deepseek-v4-pro"
-
-    # NVIDIA NIM (free tier — https://integrate.api.nvidia.com/v1)
-    nvidia_api_key: str = ""
-    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_reasoning_model: str = "deepseek-ai/deepseek-v4-pro"
-    nvidia_sentiment_model: str = "deepseek-ai/deepseek-v4-pro"
-
-    min_signal_confidence: float = 0.60
-
     redis_url: str = "redis://localhost:6379"
     database_url: str = "postgresql://trader:trader@localhost:5432/trading"
 
@@ -85,16 +69,6 @@ class Settings(BaseSettings):
     backtest_slippage_bps: float = 15.0     # per-fill slippage in basis points (1 bp = 0.01%)
     backtest_enable_slippage: bool = True
     backtest_enable_funding: bool = True
-
-    # A/B attribution arm (T7): "ta_plus_llm" (LLM reasoning) | "ta_only" (deterministic
-    # TA-bias decision, no LLM). Lets us measure whether the LLM layer earns its tokens.
-    decision_arm: str = "ta_plus_llm"
-
-    # Reasoning architecture (OPP-5): "monolithic" (single reasoning_node LLM call,
-    # default) | "subagent" (specialized per-domain interpreters + synthesizer with a
-    # deterministic HOLD gate). Opt-in so default behaviour is unchanged.
-    reasoning_mode: str = "monolithic"
-    subagent_hold_threshold: int = 2         # |net| below this -> HOLD without an LLM synth call
 
     # Run mode (T3): "live" (real orders) | "paper" (virtual broker, real decision path).
     run_mode: str = "live"
