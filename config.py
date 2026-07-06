@@ -56,8 +56,6 @@ class Settings(BaseSettings):
     api_secret_key: str = "dev_secret"
     api_port: int = 8000
 
-    news_poll_interval_seconds: int = 300
-
     futures_leverage: int = 3
     futures_margin_mode: str = "isolated"  # "isolated" | "cross"
 

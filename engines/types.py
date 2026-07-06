@@ -29,12 +29,6 @@ class TASignal:
 
 
 @dataclass
-class SentimentSignal:
-    score: float  # -1.0 to 1.0
-    item_count: int
-
-
-@dataclass
 class OnChainSignal:
     """Hyperliquid on-chain positioning read (OPP-3). Advisory: feeds the reasoning
     prompt's D3 (liquidation-cascade) component, never gates an order on its own."""

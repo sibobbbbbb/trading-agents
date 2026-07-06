@@ -1,5 +1,5 @@
 from datetime import datetime
-from ingestion.types import OHLCV, NewsItem
+from ingestion.types import OHLCV
 from store.postgres import get_pool
 
 
@@ -10,7 +10,6 @@ class BacktestDataSource:
         self.end = end
         self._candles: list[OHLCV] = []
         self._cursor = 0
-        self._news: list[NewsItem] = []                    # historical news archive (empty if none)
         self._funding: list[tuple[datetime, float]] = []   # (funding_time, rate) sorted ascending
 
     async def load(self, timeframe: str, warmup: int = 210) -> None:
@@ -70,13 +69,6 @@ class BacktestDataSource:
     async def get_candles(self, symbol: str, timeframe: str, limit: int) -> list[OHLCV]:
         start = max(0, self._cursor - limit)
         return self._candles[start:self._cursor]
-
-    async def get_news(self, symbol: str) -> list[NewsItem]:
-        # No look-ahead: only news published at or before the current bar is visible.
-        now = self.current_time
-        if now is None:
-            return []
-        return [n for n in self._news if n.published_at <= now]
 
     def funding_between(self, lo: datetime | None, hi: datetime) -> list[tuple[datetime, float]]:
         """Funding events with lo < funding_time <= hi (lo=None means from the start)."""
