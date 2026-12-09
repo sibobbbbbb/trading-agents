@@ -1,10 +1,14 @@
 # Crypto Trading Agent
 
+[![CI](https://github.com/sibobbbbbb/trading-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/sibobbbbbb/trading-agents/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 An autonomous crypto trading agent for Binance USDⓈ-M Futures, built in Python with **LangGraph** as the decision engine and a **non-bypassable deterministic risk gate** between every signal and every order.
 
 The project is also an experiment in measuring, not guessing: every signal layer (TA scoring, an LLM reasoning layer, sentiment, advisory engines) was tested with walk-forward backtests and live paper/micro-account runs, and anything that showed no edge after costs was removed. See [Results](#results).
 
-> **Status:** paused (June 2026). The agent loop runs with a `NullSignalSource` (logs decisions, never trades) until a validated signal source is plugged in. Details in [PROJECT_STATUS.md](PROJECT_STATUS.md).
+> **Status:** paused (June 2026). The agent loop runs with a `NullSignalSource` (logs decisions, never trades) until a validated signal source is plugged in. Details in [PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
 ## Architecture
 
@@ -54,9 +58,12 @@ api/         FastAPI app, kill switch, Telegram notifier and bot
 store/       Redis and PostgreSQL clients
 monitoring/  Prometheus metrics, edge metrics, attribution
 backtest/    Runner, walk-forward folds, friction model, paper broker
-scripts/     Diagnostics and operational scripts
-docs/        Study reports and runbooks
+scripts/     Operational and research scripts (see scripts/README.md)
+deploy/      Prometheus config
+docs/        Documentation, research reports, design docs, runbooks
 tests/       Pytest suite
+main.py      Agent entry point
+config.py    Settings loaded from .env
 ```
 
 ## Getting started
@@ -65,7 +72,7 @@ Requirements: Python 3.12+, Docker, and a **Binance Futures Testnet** API key (n
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # runtime deps + pytest + ruff
 cp .env.example .env              # fill in testnet keys, Redis/Postgres URLs, API secret
 
 docker compose up -d redis postgres
@@ -96,11 +103,14 @@ Use `RUN_MODE=paper` for virtual fills with costs and no real orders.
 
 All endpoints except `/health` require the API secret key.
 
-## Testing
+## Testing and linting
 
 ```bash
 pytest
+ruff check .
 ```
+
+Both run in GitHub Actions on every push and pull request.
 
 The suite (120+ tests) covers the risk gate, graph flow, burst-fill guard, SL/TP manager, order book guards, friction model, walk-forward folds, paper broker, edge metrics and API auth.
 
@@ -115,8 +125,12 @@ The goal was to find out whether the signal stack has a real edge after costs, u
 | 180-day walk-forward, 12 folds, 4 pre-registered variants | Best profit factor 0.870, no variant passed the PF ≥ 1.3 bar |
 | LLM layer vs TA-only (875 LLM calls) | The LLM filter blocked net-positive trades and did not add edge |
 
-Conclusion: the base signal had no exploitable edge on HYPEUSDT, so the LLM reasoning, sentiment and advisory layers were removed and the strategy was paused. The infrastructure (risk gate, execution safety, walk-forward engine, friction model, attribution schema) is kept for future signal sources. Full reports are in [docs/](docs/).
+Conclusion: the base signal had no exploitable edge on HYPEUSDT, so the LLM reasoning, sentiment and advisory layers were removed and the strategy was paused. The infrastructure (risk gate, execution safety, walk-forward engine, friction model, attribution schema) is kept for future signal sources. Full reports are in [docs/research](docs/research).
 
 ## Disclaimer
 
 This is a personal research project, not financial advice. Run it on testnet or in paper mode.
+
+## License
+
+[MIT](LICENSE)
