@@ -102,7 +102,7 @@ All endpoints except `/health` require the API secret key.
 pytest
 ```
 
-The suite (180+ tests) covers the risk gate, graph flow, burst-fill guard, SL/TP manager, order book guards, friction model, walk-forward folds, paper broker, edge metrics and API auth.
+The suite (120+ tests) covers the risk gate, graph flow, burst-fill guard, SL/TP manager, order book guards, friction model, walk-forward folds, paper broker, edge metrics and API auth.
 
 ## Results
 
