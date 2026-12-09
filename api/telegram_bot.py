@@ -7,6 +7,7 @@ import asyncio
 import html
 import json
 import logging
+from datetime import UTC
 
 import httpx
 
@@ -187,7 +188,8 @@ async def _fetch_closed_trades(days: int) -> list[dict]:
 
 
 async def _cmd_performance(client: httpx.AsyncClient, chat_id: int) -> None:
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from monitoring.attribution import filter_recent
     from monitoring.edge import compute_edge_metrics
 
@@ -200,7 +202,7 @@ async def _cmd_performance(client: httpx.AsyncClient, chat_id: int) -> None:
         await _reply(client, chat_id, "📈 <b>Performance</b>\nBelum ada trade tertutup untuk dianalisa.")
         return
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     m7 = compute_edge_metrics(filter_recent(trades, now, 7))
     m30 = compute_edge_metrics(trades)
     await _reply(client, chat_id,

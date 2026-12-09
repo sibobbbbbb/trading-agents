@@ -1,5 +1,5 @@
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -8,7 +8,7 @@ from ingestion.types import OHLCV
 
 
 def _candles(prices: list[float], spread: float = 10.0) -> list[OHLCV]:
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     return [
         OHLCV("BTCUSDT", "1h", base.replace(hour=i % 24),
               p - spread, p + spread, p - 2 * spread, p, 1.0)

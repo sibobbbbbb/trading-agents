@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from ingestion.types import OHLCV
 
 
 def make_candles(n: int, close_price: float = 50000.0, symbol: str = "BTCUSDT") -> list[OHLCV]:
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     return [
         OHLCV(
             symbol=symbol,

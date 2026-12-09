@@ -1,5 +1,6 @@
 import pytest
-from agents.state import AccountState, TradeSignal, RiskDecisionStatus
+
+from agents.state import AccountState, RiskDecisionStatus, TradeSignal
 from config import RISK_PROFILES, Settings
 from risk.risk_gate import validate
 

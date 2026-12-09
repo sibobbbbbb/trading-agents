@@ -17,11 +17,11 @@ Argumen:
     --sl      Stop Loss price
     --tp      Take Profit price
 """
-import asyncio
 import argparse
+import asyncio
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -54,7 +54,7 @@ async def main(action: str, entry: float, size: float, sl: float, tp: float) -> 
         "stop_loss":   sl,
         "take_profit": tp,
         "size":        size,
-        "entry_time":  datetime.now(timezone.utc).isoformat(),
+        "entry_time":  datetime.now(UTC).isoformat(),
     })
 
     await redis.set(key, pos_data)

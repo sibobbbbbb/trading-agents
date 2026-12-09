@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import ccxt.pro as ccxtpro
 
@@ -65,7 +65,7 @@ async def _watch_timeframe(symbol: str, timeframe: str) -> None:
                         candle = OHLCV(
                             symbol=symbol,
                             timeframe=timeframe,
-                            open_time=datetime.fromtimestamp(ts / 1000, tz=timezone.utc),
+                            open_time=datetime.fromtimestamp(ts / 1000, tz=UTC),
                             open=float(o),
                             high=float(h),
                             low=float(l),
@@ -76,7 +76,7 @@ async def _watch_timeframe(symbol: str, timeframe: str) -> None:
                         logger.info("Stored closed candle %s %s @ %s", symbol, timeframe, candle.open_time)
         except asyncio.CancelledError:
             raise
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Silent TCP drop — ccxt raises no exception, data just stops.
             logger.warning("WS %s %s: no data for %ds — reconnecting now", symbol, timeframe, _WATCH_TIMEOUT)
         except Exception as e:

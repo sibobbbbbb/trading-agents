@@ -3,7 +3,7 @@ import math
 import statistics
 from datetime import datetime
 
-from backtest.friction import profit_factor, expectancy, alpha
+from backtest.friction import alpha, expectancy, profit_factor
 from store.postgres import get_pool
 
 

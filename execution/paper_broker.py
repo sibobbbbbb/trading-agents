@@ -9,7 +9,7 @@ can ever be called in paper mode.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from agents.state import AccountState, TradeSignal
 from backtest.friction import apply_entry_slippage, apply_exit_slippage, funding_payment
@@ -56,7 +56,7 @@ class PaperBroker:
             "stop_loss": sl,
             "take_profit": tp,
             "size": size,
-            "entry_time": datetime.now(timezone.utc).isoformat(),
+            "entry_time": datetime.now(UTC).isoformat(),
             "native_protected": False,
             "paper": True,
         }

@@ -1,7 +1,7 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from agents.state import AgentState, TradeSignal, RiskDecision
+from agents.state import AgentState, RiskDecision, TradeSignal
 from engines.signal_source import MarketContext, NullSignalSource, SignalSource
 from risk.risk_gate import validate
 from store.postgres import get_pool
@@ -60,7 +60,7 @@ async def log_node(state: AgentState) -> AgentState:
                 risk_decision, risk_reason, run_mode)
                VALUES ($1,$2,$3,$4,$5,$6,$7)""",
             state.symbol,
-            datetime.now(timezone.utc),
+            datetime.now(UTC),
             sig.action if sig else None,
             sig.confidence if sig else None,
             rd.status if rd else None,

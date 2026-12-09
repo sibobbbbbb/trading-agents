@@ -1,14 +1,14 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from monitoring.attribution import (
-    filter_recent,
     attribution_by,
+    filter_recent,
     rank_buckets,
 )
 
-NOW = datetime(2026, 6, 9, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 9, tzinfo=UTC)
 
 
 def _trade(pnl, exit_days_ago, direction="LONG", entry=100.0, stop=98.0, size=1.0):

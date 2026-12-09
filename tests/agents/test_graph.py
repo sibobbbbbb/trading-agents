@@ -1,14 +1,15 @@
-import pytest
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
-from datetime import datetime, timezone
 
-from agents.state import AgentState, AccountState, TradeSignal
+import pytest
+
+from agents.state import AccountState, AgentState, TradeSignal
 from ingestion.types import OHLCV
 
 
 def _state() -> AgentState:
     price = 50000.0
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     candles = [
         OHLCV("BTCUSDT", "1h", base.replace(hour=i % 24),
               price - 10, price + 10, price - 20, price, 1.0)

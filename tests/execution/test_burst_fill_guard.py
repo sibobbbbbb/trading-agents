@@ -5,6 +5,7 @@ Layer-b: Position placeholder written before execute_order() is cleaned up
          when the order fails or returns None.
 """
 import sys
+from datetime import UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -104,7 +105,8 @@ async def test_placeholder_deleted_when_order_returns_none():
     """When execute_order returns None the placeholder must be deleted so the
     system does not get stuck thinking a position is open."""
     import json
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from agents.state import RiskDecision, RiskDecisionStatus
 
     mock_redis = AsyncMock()
@@ -122,7 +124,7 @@ async def test_placeholder_deleted_when_order_returns_none():
         "symbol": symbol, "action": sig.action, "entry": sig.entry,
         "stop_loss": sig.stop_loss, "take_profit": sig.take_profit,
         "size": rd.position_size,
-        "entry_time": datetime.now(timezone.utc).isoformat(),
+        "entry_time": datetime.now(UTC).isoformat(),
         "native_protected": False, "placeholder": True,
     }), ex=120)
     filled = None
@@ -142,7 +144,7 @@ async def test_placeholder_deleted_when_order_raises():
     """When execute_order raises an exception the finally block must still
     delete the placeholder."""
     import json
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     mock_redis = AsyncMock()
     deleted_keys: list[str] = []
@@ -157,7 +159,7 @@ async def test_placeholder_deleted_when_order_raises():
         "symbol": symbol, "action": sig.action, "entry": sig.entry,
         "stop_loss": sig.stop_loss, "take_profit": sig.take_profit,
         "size": 1.0,
-        "entry_time": datetime.now(timezone.utc).isoformat(),
+        "entry_time": datetime.now(UTC).isoformat(),
         "native_protected": False, "placeholder": True,
     }), ex=120)
     filled = None

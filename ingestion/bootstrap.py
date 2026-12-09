@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import ccxt.async_support as ccxt_async
 
@@ -22,7 +22,7 @@ async def _is_stale(redis, key: str, tf: str) -> bool:
     try:
         last = json.loads(raw)
         last_time = datetime.fromisoformat(last["open_time"])
-        age = (datetime.now(timezone.utc) - last_time).total_seconds()
+        age = (datetime.now(UTC) - last_time).total_seconds()
         return age > 3 * _TF_SECONDS.get(tf, 3600)
     except Exception:
         return True
@@ -51,7 +51,7 @@ async def bootstrap_ohlcv(symbol: str, timeframes: list[str], limit: int = 250) 
                 payload = json.dumps({
                     "symbol": symbol,
                     "timeframe": tf,
-                    "open_time": datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat(),
+                    "open_time": datetime.fromtimestamp(ts / 1000, tz=UTC).isoformat(),
                     "open": o, "high": h, "low": l, "close": c, "volume": v,
                 })
                 await redis.rpush(key, payload)

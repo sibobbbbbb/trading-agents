@@ -4,7 +4,7 @@
 """
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import ccxt.async_support as ccxt
 
@@ -16,8 +16,8 @@ async def collect(symbol: str, timeframe: str, start: str, end: str, exchange_id
     await create_tables()
     pool = await get_pool()
     exchange = getattr(ccxt, exchange_id or settings.exchange)()
-    since = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    end_ts = int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    since = int(datetime.fromisoformat(start).replace(tzinfo=UTC).timestamp() * 1000)
+    end_ts = int(datetime.fromisoformat(end).replace(tzinfo=UTC).timestamp() * 1000)
 
     while since < end_ts:
         rows = await exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=1000)
@@ -31,7 +31,7 @@ async def collect(symbol: str, timeframe: str, start: str, end: str, exchange_id
                 [(symbol, timeframe, r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows],
             )
         since = rows[-1][0] + 1
-        print(f"Collected up to {datetime.fromtimestamp(since/1000, tz=timezone.utc)}")
+        print(f"Collected up to {datetime.fromtimestamp(since/1000, tz=UTC)}")
         await asyncio.sleep(0.5)
 
     await exchange.close()
@@ -43,8 +43,8 @@ async def collect_funding(symbol: str, start: str, end: str, exchange_id: str | 
     await create_tables()
     pool = await get_pool()
     exchange = getattr(ccxt, exchange_id or settings.exchange)({"options": {"defaultType": "future"}})
-    since = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    end_ts = int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    since = int(datetime.fromisoformat(start).replace(tzinfo=UTC).timestamp() * 1000)
+    end_ts = int(datetime.fromisoformat(end).replace(tzinfo=UTC).timestamp() * 1000)
 
     try:
         while since < end_ts:
@@ -63,7 +63,7 @@ async def collect_funding(symbol: str, start: str, end: str, exchange_id: str | 
                     payload,
                 )
             since = int(rows[-1]["timestamp"]) + 1
-            print(f"Funding collected up to {datetime.fromtimestamp(since/1000, tz=timezone.utc)}")
+            print(f"Funding collected up to {datetime.fromtimestamp(since/1000, tz=UTC)}")
             await asyncio.sleep(0.5)
     finally:
         await exchange.close()

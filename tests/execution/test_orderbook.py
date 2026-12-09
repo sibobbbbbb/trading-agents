@@ -1,11 +1,10 @@
 import pytest
 
 from execution.orderbook import (
-    depth_notional_within,
     cap_notional_to_depth,
+    depth_notional_within,
     net_pnl_with_funding,
 )
-
 
 # asks: [price, qty] ascending; bids descending
 ASKS = [[100.0, 1.0], [101.0, 2.0], [110.0, 5.0]]

@@ -1,5 +1,6 @@
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
 from fastapi.testclient import TestClient
 
 _TEST_SECRET = "dev_secret"
@@ -12,8 +13,8 @@ def client():
          patch("store.postgres.get_pool", new_callable=AsyncMock), \
          patch("store.redis_client.close_redis", new_callable=AsyncMock), \
          patch("store.postgres.close_pool", new_callable=AsyncMock):
-        from api.main import app
         import api.main as api_module
+        from api.main import app
         api_module.settings.api_secret_key = _TEST_SECRET
         return TestClient(app)
 

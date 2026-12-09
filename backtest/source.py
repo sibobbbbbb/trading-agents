@@ -1,4 +1,5 @@
 from datetime import datetime
+
 from ingestion.types import OHLCV
 from store.postgres import get_pool
 

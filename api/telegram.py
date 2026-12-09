@@ -1,6 +1,5 @@
-from datetime import datetime, timezone
-
 import html
+from datetime import UTC, datetime
 
 import httpx
 
@@ -29,7 +28,7 @@ async def notify_restart() -> None:
     if await redis.exists(key):
         return
     await redis.setex(key, _RESTART_COOLDOWN, "1")
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     await send(
         f"🔄 <b>Agent Started</b>\n"
         f"🕐 {now}\n"

@@ -3,10 +3,10 @@ import math
 import pytest
 
 from risk.volatility import (
-    log_returns,
-    realized_volatility,
-    parametric_var,
     historical_var,
+    log_returns,
+    parametric_var,
+    realized_volatility,
     vol_target_fraction,
 )
 

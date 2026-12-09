@@ -4,9 +4,9 @@ import time
 
 import ccxt.pro as ccxtpro
 
-from agents.state import TradeSignal, AccountState
+from agents.state import AccountState, TradeSignal
 from config import settings
-from execution.orderbook import depth_notional_within, cap_notional_to_depth
+from execution.orderbook import cap_notional_to_depth, depth_notional_within
 from store.redis_client import get_redis
 
 logger = logging.getLogger(__name__)

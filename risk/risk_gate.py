@@ -1,6 +1,6 @@
 import logging
 
-from agents.state import AccountState, TradeSignal, RiskDecision
+from agents.state import AccountState, RiskDecision, TradeSignal
 from config import RiskProfile, settings
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,6 @@ def validate(
     stop_pct      = stop_distance / signal.entry
     safe_leverage = 1.0 / (profile.liq_buffer * stop_pct)
     leverage      = max(1, int(min(safe_leverage, profile.max_leverage)))
-    margin        = notional / leverage
 
     # Balance constraint: clamp notional so margin+fees fit within 90% of available
     # balance. On micro accounts the risk-formula often produces a notional larger than
@@ -107,7 +106,6 @@ def validate(
         )
         notional = max_notional_from_balance
         position_size = notional / signal.entry
-        margin = notional / leverage
 
     # Min-notional reality check. Under a conservative profile, 1%-of-equity sizing
     # on a small account can fall below the exchange minimum. Do NOT silently inflate

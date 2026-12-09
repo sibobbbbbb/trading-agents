@@ -31,9 +31,8 @@ import json
 import math
 import statistics
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 import httpx
 
@@ -45,12 +44,17 @@ if hasattr(sys.stdout, "reconfigure"):
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
+from engines.ta_engine import compute_ta_signal
+
 from backtest.friction import (
-    apply_entry_slippage, apply_exit_slippage, funding_payment, bps_to_frac,
-    profit_factor, expectancy,
+    apply_entry_slippage,
+    apply_exit_slippage,
+    bps_to_frac,
+    expectancy,
+    funding_payment,
+    profit_factor,
 )
 from backtest.walkforward import split_folds, tag_regime
-from engines.ta_engine import compute_ta_signal
 from engines.types import Bias
 from ingestion.types import OHLCV
 
@@ -98,7 +102,7 @@ async def fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int,
             if last_ts <= since:
                 break
             since = last_ts + 1
-            dt = datetime.fromtimestamp(since / 1000, tz=timezone.utc)
+            dt = datetime.fromtimestamp(since / 1000, tz=UTC)
             print(f"  {label or interval}: up to {dt.strftime('%Y-%m-%d %H:%M')} "
                   f"({len(all_rows):,} rows)      ", end="\r", flush=True)
             await asyncio.sleep(0.25)
@@ -117,7 +121,7 @@ async def fetch_funding(symbol: str, start_ms: int, end_ms: int) -> list[tuple[d
             if not isinstance(rows, list) or not rows:
                 break
             for r in rows:
-                ft = datetime.fromtimestamp(int(r["fundingTime"]) / 1000, tz=timezone.utc)
+                ft = datetime.fromtimestamp(int(r["fundingTime"]) / 1000, tz=UTC)
                 result.append((ft, float(r["fundingRate"])))
             last_ts = int(rows[-1]["fundingTime"])
             if last_ts <= since:
@@ -131,7 +135,7 @@ def _rows_to_ohlcv(rows: list[list], symbol: str, timeframe: str) -> list[OHLCV]
     return [
         OHLCV(
             symbol=symbol, timeframe=timeframe,
-            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=timezone.utc),
+            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=UTC),
             open=float(r[1]), high=float(r[2]), low=float(r[3]),
             close=float(r[4]), volume=float(r[5]),
         )
@@ -141,7 +145,7 @@ def _rows_to_ohlcv(rows: list[list], symbol: str, timeframe: str) -> list[OHLCV]
 
 # ── risk gate (TA-only, mirrors risk/risk_gate.py key checks) ─────────────────
 
-def _gate_check(bias: Bias, entry: float, sl: float, tp: float) -> Optional[str]:
+def _gate_check(bias: Bias, entry: float, sl: float, tp: float) -> str | None:
     """
     Returns None if signal passes, or a reject-reason string.
 
@@ -230,13 +234,13 @@ def run_fold(
     equity = INITIAL_EQUITY
     equity_curve: list[dict] = []
     trade_log: list[dict] = []
-    open_trade: Optional[dict] = None
-    pending: Optional[dict] = None
+    open_trade: dict | None = None
+    pending: dict | None = None
     day_start_equity = INITIAL_EQUITY
-    current_day: Optional[object] = None
-    last_funding_time: Optional[datetime] = None
-    first_price: Optional[float] = None
-    last_price: Optional[float] = None
+    current_day: object | None = None
+    last_funding_time: datetime | None = None
+    first_price: float | None = None
+    last_price: float | None = None
     total_slippage = 0.0
     total_funding_paid = 0.0
 
@@ -289,8 +293,8 @@ def run_fold(
 
         # 3) SL/TP check on this bar's H/L
         if open_trade:
-            level: Optional[float] = None
-            exit_reason: Optional[str] = None
+            level: float | None = None
+            exit_reason: str | None = None
             if open_trade["action"] == "LONG":
                 if candle.low <= open_trade["sl"]:
                     level, exit_reason = open_trade["sl"], "sl_hit"
@@ -525,7 +529,7 @@ def write_report(
 
     report = f"""# SESSION B Backtest Report — {symbol} Walk-Forward
 
-> **Generated:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
+> **Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}
 > **Label:** `sentiment-neutralised` (TA-only, `decision_arm=ta_only`)
 > **Note on the full LangGraph variant:** Requires the VM (Postgres + Redis + LLM API).
 > Trigger it on the VM with:
@@ -643,7 +647,7 @@ async def main() -> None:
     p.add_argument("--cache", default="scripts/session_b_cache.json")
     args = p.parse_args()
 
-    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     end_dt = now
     start_dt = end_dt - timedelta(days=args.days)
     start_ms = int(start_dt.timestamp() * 1000)

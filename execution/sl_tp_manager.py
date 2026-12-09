@@ -5,7 +5,7 @@ import json
 import logging
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -185,7 +185,7 @@ async def attach_sl_tp(signal: TradeSignal, filled_size: float, entry_price: flo
         "stop_loss": stop_loss,
         "take_profit": take_profit,
         "size": filled_size,
-        "entry_time": datetime.now(timezone.utc).isoformat(),
+        "entry_time": datetime.now(UTC).isoformat(),
         "native_protected": native_protected,
     })
     await redis.set(f"{POSITION_KEY_PREFIX}:{settings.trading_symbol}", pos_data)
@@ -390,6 +390,6 @@ async def _record_closed_trade(
             entry, exit_price, pos["stop_loss"], pos["take_profit"],
             size, pnl, pnl_pct,
             datetime.fromisoformat(pos["entry_time"]),
-            datetime.now(timezone.utc), run_mode, funding_paid,
+            datetime.now(UTC), run_mode, funding_paid,
             exit_reason,
         )

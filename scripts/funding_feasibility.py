@@ -13,11 +13,11 @@ import json
 import statistics
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 import ccxt
+import httpx
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -33,7 +33,7 @@ FILL_COST_BPS = FEE_BPS + SLIP_BPS          # 25 bps / fill
 RT_4FILL_BPS = FILL_COST_BPS * 4            # 4 fills: 2 open + 2 close = 100 bps
 
 # How far back to request (ms epoch)
-START_MS = int(datetime(2024, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
+START_MS = int(datetime(2024, 12, 1, tzinfo=UTC).timestamp() * 1000)
 
 OUT_PATH = Path("docs/FUNDING_FEASIBILITY.md")
 CACHE_PATH = Path("scripts/funding_feasibility_cache.json")
@@ -47,7 +47,7 @@ def fetch_binance_funding() -> list[dict]:
     ex = ccxt.binanceusdm({"enableRateLimit": True})
     records: list[dict] = []
     since = START_MS
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
     while True:
         batch = ex.fetch_funding_rate_history(SYMBOL_BNB, since=since, limit=1000)
         if not batch:
@@ -67,7 +67,7 @@ def fetch_hl_funding() -> list[dict]:
     url = "https://api.hyperliquid.xyz/info"
     records: list[dict] = []
     since = START_MS
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
     while True:
         payload = {"type": "fundingHistory", "coin": COIN_HL, "startTime": since}
         resp = httpx.post(url, json=payload, timeout=30)
@@ -263,13 +263,13 @@ def analyse(bnb_raw: list[dict], hl_raw: list[dict]) -> dict:
         net_spread_monthly = 0.0
 
     # Data coverage
-    bnb_start = (datetime.fromtimestamp(bnb_series[0][0] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    bnb_start = (datetime.fromtimestamp(bnb_series[0][0] / 1000, tz=UTC).strftime("%Y-%m-%d")
                  if bnb_series else "N/A")
-    bnb_end = (datetime.fromtimestamp(bnb_series[-1][0] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    bnb_end = (datetime.fromtimestamp(bnb_series[-1][0] / 1000, tz=UTC).strftime("%Y-%m-%d")
                if bnb_series else "N/A")
-    hl_start = (datetime.fromtimestamp(hl_series[0][0] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    hl_start = (datetime.fromtimestamp(hl_series[0][0] / 1000, tz=UTC).strftime("%Y-%m-%d")
                 if hl_series else "N/A")
-    hl_end = (datetime.fromtimestamp(hl_series[-1][0] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    hl_end = (datetime.fromtimestamp(hl_series[-1][0] / 1000, tz=UTC).strftime("%Y-%m-%d")
               if hl_series else "N/A")
 
     avg_pos_bps = avg_pos_funding_rate * 10000
@@ -310,7 +310,7 @@ def write_report(r: dict) -> None:
 
     a("# FUNDING FEASIBILITY STUDY — HYPEUSDT")
     a("")
-    a("> **Generated:** " + datetime.now(timezone.utc).strftime("%Y-%m-%d UTC"))
+    a("> **Generated:** " + datetime.now(UTC).strftime("%Y-%m-%d UTC"))
     a("> **Constraint:** Measurement only — no strategy code, no changes outside scripts/ and docs/")
     a("> **Symbol:** HYPEUSDT | Binance USDM perpetual + Hyperliquid HYPE perp")
     a("> **Sources:** ccxt public (Binance) + api.hyperliquid.xyz/info (public, no keys)")
@@ -403,7 +403,7 @@ def write_report(r: dict) -> None:
         a("")
         a("### Exceedance (does spread justify a cross-venue position?)")
         a("")
-        a(f"| Threshold | Rationale | % windows exceeded | Conclusion |")
+        a("| Threshold | Rationale | % windows exceeded | Conclusion |")
         a("|-----------|-----------|-------------------|-----------|")
         a(f"| {r['rt_threshold_single_bps']:.0f} bps (single-venue RT) | Entry + exit on ONE venue | "
           f"{r['pct_exceed_single']*100:.1f}% | Lower bound |")
@@ -412,7 +412,7 @@ def write_report(r: dict) -> None:
         a("")
         a("### Persistence of spread above cross-venue cost")
         a("")
-        a(f"| Metric | Value |")
+        a("| Metric | Value |")
         a("|--------|-------|")
         a(f"| Median run length (periods) | {r['median_run']:.1f} = {r['median_run']*8:.0f}h |")
         a(f"| Mean run length (periods) | {r['mean_run']:.1f} |")
@@ -473,7 +473,7 @@ def write_report(r: dict) -> None:
     a("## Q4 — Capital Reality Check ($500 micro account, 1× leverage)")
     a("")
     acc = r['account_size']
-    a(f"| Scenario | Gross annual (USD) | Annual RT costs | Net annual (USD) | **Net monthly (USD)** |")
+    a("| Scenario | Gross annual (USD) | Annual RT costs | Net annual (USD) | **Net monthly (USD)** |")
     a("|----------|--------------------|-----------------|-----------------|----------------------|")
 
     gross = r['gross_annual']
@@ -485,10 +485,10 @@ def write_report(r: dict) -> None:
     a(f"| Cross-venue spread (estimate, exceedance-based) | N/A | Higher (8 fills) | N/A | "
       f"**~${r['net_spread_monthly']:.2f}** |")
     a("")
-    a(f"**Assumptions (Binance carry row):**")
+    a("**Assumptions (Binance carry row):**")
     a(f"- Account: ${acc:.0f} fully deployed, 1× leverage")
-    a(f"- Entry signal: Binance 8h funding > 0; exit: funding turns negative")
-    a(f"- ~52 round trips/year (avg ~1 trade/week)")
+    a("- Entry signal: Binance 8h funding > 0; exit: funding turns negative")
+    a("- ~52 round trips/year (avg ~1 trade/week)")
     a(f"- RT cost: {RT_4FILL_BPS:.0f} bps × ${acc:.0f} = ${r['rt_cost_usd']:.2f}/trade")
     a(f"- Gross income: avg positive rate {r['avg_pos_bps']:.3f} bps × "
       f"{r['n_positive_rates']:,} positive periods (annualised) × ${acc:.0f}")

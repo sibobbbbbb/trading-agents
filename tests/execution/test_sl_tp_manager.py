@@ -8,7 +8,6 @@ for _mod in ("ccxt", "ccxt.pro", "redis", "redis.asyncio", "asyncpg"):
 
 from execution.sl_tp_manager import _breached, _infer_exit_reason
 
-
 # ── _infer_exit_reason (A4) ───────────────────────────────────────────────────────
 
 def test_infer_sl_hit_long_at_stop():
@@ -77,6 +76,7 @@ def test_short_inside_range_no_breach():
 
 def test_record_closed_trade_records_trade(monkeypatch):
     import asyncio
+
     import execution.sl_tp_manager as sl
 
     class _FakeConn:

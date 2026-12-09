@@ -12,7 +12,7 @@ Run inside the compose network (image has ccxt + .env):
 import asyncio
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import ccxt.pro as ccxtpro
@@ -20,7 +20,7 @@ import ccxt.pro as ccxtpro
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import settings  # noqa: E402
 
-SINCE = int(datetime(2026, 5, 1, tzinfo=timezone.utc).timestamp() * 1000)
+SINCE = int(datetime(2026, 5, 1, tzinfo=UTC).timestamp() * 1000)
 OUT_DIR = Path(__file__).resolve().parents[1] / "docs" / "diagnosis"
 
 

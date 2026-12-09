@@ -30,9 +30,8 @@ import math
 import statistics
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,12 +39,17 @@ if hasattr(sys.stdout, "reconfigure"):
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
+from engines.ta_engine import compute_ta_signal
+
 from backtest.friction import (
-    apply_entry_slippage, apply_exit_slippage, funding_payment, bps_to_frac,
-    profit_factor, expectancy,
+    apply_entry_slippage,
+    apply_exit_slippage,
+    bps_to_frac,
+    expectancy,
+    funding_payment,
+    profit_factor,
 )
 from backtest.walkforward import split_folds, tag_regime
-from engines.ta_engine import compute_ta_signal
 from engines.types import Bias
 from ingestion.types import OHLCV
 
@@ -83,7 +87,7 @@ def _pct(v: float) -> str:
 def _pf(v: float) -> str:
     return "inf" if math.isinf(v) else f"{v:.3f}"
 
-def _gate_check(bias: Bias, entry: float, sl: float, tp: float) -> Optional[str]:
+def _gate_check(bias: Bias, entry: float, sl: float, tp: float) -> str | None:
     if bias == Bias.NEUTRAL:
         return "neutral"
     action = "LONG" if bias == Bias.BULLISH else "SHORT"
@@ -181,8 +185,8 @@ def _make_trade_record(
     exit_fee: float,
     exit_reason: str,
     partial_triggered: bool = False,
-    partial_pnl: Optional[float] = None,
-    partial_exit_price: Optional[float] = None,
+    partial_pnl: float | None = None,
+    partial_exit_price: float | None = None,
     mae_r: float = 0.0,
     mfe_r: float = 0.0,
 ) -> dict:
@@ -249,13 +253,13 @@ def run_fold_c1(
     equity             = INITIAL_EQUITY
     equity_curve: list[dict] = []
     trade_log: list[dict]    = []
-    open_trade: Optional[dict] = None
-    pending:    Optional[dict] = None
+    open_trade: dict | None = None
+    pending:    dict | None = None
     day_start_equity     = INITIAL_EQUITY
     current_day          = None
-    last_funding_time: Optional[datetime] = None
-    first_price: Optional[float] = None
-    last_price:  Optional[float] = None
+    last_funding_time: datetime | None = None
+    first_price: float | None = None
+    last_price:  float | None = None
     total_slippage     = 0.0
     total_funding_paid = 0.0
     regime_gated       = 0
@@ -341,7 +345,7 @@ def run_fold_c1(
         # ── 3) SL/TP check ───────────────────────────────────────────────────
         if open_trade:
             action       = open_trade["action"]
-            closed_trade: Optional[dict] = None
+            closed_trade: dict | None = None
 
             if exit_mode == "partial_1r_be":
                 hk      = candle.open_time.replace(minute=0, second=0, microsecond=0)
@@ -836,7 +840,7 @@ Expected comparison table (fill in after VM run):
 
     report = f"""# SESSION C1 Simulation Report — {symbol} Fix Grid
 
-> **Generated:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
+> **Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}
 > **Constraint:** Simulation only — no changes to execution/, risk/, engines/, agents/
 > **Data:** {actual_start} to {actual_end} | {total_1h:,} x 1h + {total_1m:,} x 1m
 > **Friction:** {slip_bps} bps slippage | {FEE_RATE*100:.1f}% fee/fill | Binance funding events
@@ -894,7 +898,7 @@ def _rows_to_ohlcv(rows: list[list], symbol: str, timeframe: str) -> list[OHLCV]
     return [
         OHLCV(
             symbol=symbol, timeframe=timeframe,
-            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=timezone.utc),
+            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=UTC),
             open=float(r[1]), high=float(r[2]), low=float(r[3]),
             close=float(r[4]), volume=float(r[5]),
         )

@@ -1,14 +1,17 @@
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from agents.graph import build_graph
-from agents.state import AgentState, AccountState, RiskDecisionStatus
-from backtest.source import BacktestDataSource
-from backtest.results import save_results, INITIAL_EQUITY
+from agents.state import AccountState, AgentState, RiskDecisionStatus
 from backtest.friction import (
-    apply_entry_slippage, apply_exit_slippage, funding_payment, bps_to_frac,
+    apply_entry_slippage,
+    apply_exit_slippage,
+    bps_to_frac,
+    funding_payment,
 )
+from backtest.results import INITIAL_EQUITY, save_results
+from backtest.source import BacktestDataSource
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -26,8 +29,8 @@ async def run(
     is_out_of_sample: bool | None = None,
 ) -> str:
     run_id = run_id or str(uuid.uuid4())
-    start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
-    end_dt = datetime.fromisoformat(end).replace(tzinfo=timezone.utc)
+    start_dt = datetime.fromisoformat(start).replace(tzinfo=UTC)
+    end_dt = datetime.fromisoformat(end).replace(tzinfo=UTC)
 
     # Friction config (T1) — overridable per-run so fragility can be measured.
     enable_slippage = settings.backtest_enable_slippage if enable_slippage is None else enable_slippage

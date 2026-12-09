@@ -3,14 +3,14 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from config import settings
-from store.redis_client import get_redis, close_redis
-from store.postgres import get_pool, close_pool, create_tables
 from monitoring.metrics import metrics_app
+from store.postgres import close_pool, create_tables, get_pool
+from store.redis_client import close_redis, get_redis
 
 logger = logging.getLogger(__name__)
 _background_tasks: set[asyncio.Task] = set()
@@ -89,9 +89,14 @@ async def performance():
     """Strategy-edge metrics per run_mode (T7). Below 30 trades the numbers are
     noise, flagged by statistically_meaningful=false. (decision_arm grouping
     died with the LLM A/B test — legacy rows keep the column, see postgres.py.)"""
-    from monitoring.edge import compute_edge_metrics, MIN_MEANINGFUL_TRADES
-    from monitoring.metrics import (edge_expectancy_usdt, edge_profit_factor,
-                                    edge_win_rate, edge_avg_r, edge_total_trades)
+    from monitoring.edge import MIN_MEANINGFUL_TRADES, compute_edge_metrics
+    from monitoring.metrics import (
+        edge_avg_r,
+        edge_expectancy_usdt,
+        edge_profit_factor,
+        edge_total_trades,
+        edge_win_rate,
+    )
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(

@@ -1,4 +1,5 @@
 import redis.asyncio as aioredis
+
 from config import settings
 
 _client: aioredis.Redis | None = None

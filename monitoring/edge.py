@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import statistics
 
-from backtest.friction import profit_factor, expectancy
+from backtest.friction import expectancy, profit_factor
 
 MIN_MEANINGFUL_TRADES = 30  # below this, metrics are noise (sample-size guard)
 

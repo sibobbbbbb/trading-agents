@@ -16,7 +16,7 @@ import asyncio
 import logging
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +99,8 @@ async def run_walkforward(symbol: str, start: str, end: str,
                           timeframe: str = "1h", folds: int = 6) -> dict:
     from backtest.runner import run as backtest_run
 
-    start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
-    end_dt = datetime.fromisoformat(end).replace(tzinfo=timezone.utc)
+    start_dt = datetime.fromisoformat(start).replace(tzinfo=UTC)
+    end_dt = datetime.fromisoformat(end).replace(tzinfo=UTC)
     fold_defs = split_folds(start_dt, end_dt, folds)
 
     per_fold: list[dict] = []

@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 logging.basicConfig(
     level=logging.INFO,
@@ -11,21 +11,32 @@ logger = logging.getLogger(__name__)
 
 from agents.graph import build_graph
 from agents.state import AgentState, RiskDecisionStatus
-from api.telegram import (notify_restart, notify_trade_opened,
-                           notify_trade_closed, notify_halt, notify_decision,
-                           notify_error)
+from api.telegram import (
+    notify_decision,
+    notify_error,
+    notify_halt,
+    notify_restart,
+    notify_trade_closed,
+    notify_trade_opened,
+)
 from api.telegram_bot import run_bot
+from backtest.friction import bps_to_frac
 from config import settings
 from execution.order_executor import execute_order, fetch_account_state, fetch_market_context
 from execution.paper_broker import PaperBroker
 from execution.sl_tp_manager import attach_sl_tp, monitor_position
-from backtest.friction import bps_to_frac
 from ingestion.bootstrap import bootstrap_ohlcv
 from ingestion.live_source import LiveDataSource
 from ingestion.ws_client import run_ws_client
-from monitoring.metrics import (signals_total, risk_rejections_total,
-                                 open_position, equity_usdt, graph_latency_seconds,
-                                 realized_vol_gauge, var_95_gauge)
+from monitoring.metrics import (
+    equity_usdt,
+    graph_latency_seconds,
+    open_position,
+    realized_vol_gauge,
+    risk_rejections_total,
+    signals_total,
+    var_95_gauge,
+)
 from risk.volatility import log_returns, parametric_var, realized_volatility
 from store.postgres import create_tables
 from store.redis_client import get_redis
@@ -51,7 +62,7 @@ async def run_agent_loop(source: LiveDataSource) -> None:
         # Skip kalau candle terbaru sudah basi (>3 jam) — feed WS mungkin putus.
         # Mencegah signal source menganalisa harga lama lalu order dengan
         # entry/SL/TP melenceng.
-        last_age = (datetime.now(timezone.utc) - candles_1h[-1].open_time).total_seconds()
+        last_age = (datetime.now(UTC) - candles_1h[-1].open_time).total_seconds()
         if last_age > 3 * 3600:
             logger.warning(
                 "Candle 1h stale (%.0f menit) — WS belum reconnect, coba REST bootstrap fallback",
@@ -61,7 +72,7 @@ async def run_agent_loop(source: LiveDataSource) -> None:
                 await bootstrap_ohlcv(settings.trading_symbol, ["1h"], limit=250)
                 candles_1h = await source.get_candles(settings.trading_symbol, "1h", 250)
                 if candles_1h:
-                    last_age = (datetime.now(timezone.utc) - candles_1h[-1].open_time).total_seconds()
+                    last_age = (datetime.now(UTC) - candles_1h[-1].open_time).total_seconds()
             except Exception as e:
                 logger.warning("REST bootstrap fallback gagal: %s", e)
             if last_age > 3 * 3600:
@@ -172,7 +183,7 @@ async def run_agent_loop(source: LiveDataSource) -> None:
                         "stop_loss": sig.stop_loss,
                         "take_profit": sig.take_profit,
                         "size": risk_decision.position_size,
-                        "entry_time": datetime.now(timezone.utc).isoformat(),
+                        "entry_time": datetime.now(UTC).isoformat(),
                         "native_protected": False,
                         "placeholder": True,
                     }), ex=120)

@@ -24,15 +24,16 @@ import asyncio
 import json
 import logging
 import statistics
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ingestion.types import OHLCV
-from agents.state import AgentState, AccountState, TradeSignal
-from agents.nodes import ta_node, sentiment_node, reasoning_node, risk_gate_node
 from backtest.sentiment_cache import InMemorySentimentCache
+
+from agents.nodes import reasoning_node, risk_gate_node, sentiment_node, ta_node
+from agents.state import AccountState, AgentState, TradeSignal
 from backtest.friction import apply_entry_slippage, apply_exit_slippage
 from config import settings
+from ingestion.types import OHLCV
 
 logging.basicConfig(
     level=logging.INFO,
@@ -82,7 +83,7 @@ def load_candles() -> list[OHLCV]:
     candles = []
     for row in data["klines_1h"]:
         ts_ms, o, h, l, c, v = row
-        dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
+        dt = datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
         candles.append(OHLCV(
             symbol=SYMBOL, timeframe="1h",
             open_time=dt,
@@ -509,9 +510,9 @@ def write_report(fold_results: list[dict], agr: dict) -> None:
     a(f"| LLM calls made (non-NEUTRAL bars) | {total_llm} |")
     a(f"| Fast-path HOLD (NEUTRAL TA + near-zero sentiment) | {total_fast} |")
     a(f"| LLM failures / errors | {total_fail} |")
-    a(f"| Model | openrouter/owl-alpha |")
-    a(f"| Temperature | 0.0 |")
-    a(f"| Max attempts | 3 (exponential backoff) |")
+    a("| Model | openrouter/owl-alpha |")
+    a("| Temperature | 0.0 |")
+    a("| Max attempts | 3 (exponential backoff) |")
     a("")
     if total_llm > 0:
         a(f"Effective failure rate: **{total_fail / total_llm * 100:.1f}%**")
@@ -640,8 +641,8 @@ async def main() -> None:
     fold_results: list[dict] = []
 
     for fold_idx, regime, ts_str, te_str in FOLDS:
-        test_start = datetime.fromisoformat(ts_str).replace(tzinfo=timezone.utc)
-        test_end   = datetime.fromisoformat(te_str).replace(tzinfo=timezone.utc)
+        test_start = datetime.fromisoformat(ts_str).replace(tzinfo=UTC)
+        test_end   = datetime.fromisoformat(te_str).replace(tzinfo=UTC)
         logger.info("── Fold %d  %s → %s  (%s) ──", fold_idx, ts_str, te_str, regime)
 
         v0_trades = load_v0_trades_for_fold(test_start, test_end)

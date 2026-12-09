@@ -1,13 +1,13 @@
 import pytest
 
 from backtest.friction import (
+    alpha,
     apply_entry_slippage,
     apply_exit_slippage,
+    bps_to_frac,
+    expectancy,
     funding_payment,
     profit_factor,
-    expectancy,
-    alpha,
-    bps_to_frac,
 )
 
 

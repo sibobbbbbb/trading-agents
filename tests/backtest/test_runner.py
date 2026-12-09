@@ -1,17 +1,19 @@
+from datetime import UTC, datetime
+
 import pytest
-from datetime import datetime, timezone
-from ingestion.types import OHLCV
+
 from backtest.source import BacktestDataSource
+from ingestion.types import OHLCV
 
 
 @pytest.mark.asyncio
 async def test_backtest_source_windowed_candles():
     source = BacktestDataSource(
         "BTCUSDT",
-        datetime(2024, 1, 1, tzinfo=timezone.utc),
-        datetime(2024, 2, 1, tzinfo=timezone.utc),
+        datetime(2024, 1, 1, tzinfo=UTC),
+        datetime(2024, 2, 1, tzinfo=UTC),
     )
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     source._candles = [
         OHLCV("BTCUSDT", "1h", base.replace(hour=i % 24), 50000, 50100, 49900, 50050, 1.0)
         for i in range(300)
@@ -25,8 +27,8 @@ async def test_backtest_source_windowed_candles():
 def test_backtest_source_has_next_false_when_exhausted():
     source = BacktestDataSource(
         "BTCUSDT",
-        datetime(2024, 1, 1, tzinfo=timezone.utc),
-        datetime(2024, 2, 1, tzinfo=timezone.utc),
+        datetime(2024, 1, 1, tzinfo=UTC),
+        datetime(2024, 2, 1, tzinfo=UTC),
     )
     source._candles = []
     assert not source.has_next()
@@ -35,13 +37,13 @@ def test_backtest_source_has_next_false_when_exhausted():
 def _src() -> BacktestDataSource:
     return BacktestDataSource(
         "BTCUSDT",
-        datetime(2024, 1, 1, tzinfo=timezone.utc),
-        datetime(2024, 2, 1, tzinfo=timezone.utc),
+        datetime(2024, 1, 1, tzinfo=UTC),
+        datetime(2024, 2, 1, tzinfo=UTC),
     )
 
 
 def test_funding_between_selects_half_open_window():
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     source = _src()
     source._funding = [
         (base.replace(hour=0), 0.0001),
@@ -54,7 +56,7 @@ def test_funding_between_selects_half_open_window():
 
 
 def test_funding_between_from_start_includes_first():
-    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2024, 1, 1, tzinfo=UTC)
     source = _src()
     source._funding = [(base.replace(hour=0), 0.0001), (base.replace(hour=8), 0.0002)]
     got = source.funding_between(None, base.replace(hour=8))

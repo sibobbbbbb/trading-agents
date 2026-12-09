@@ -21,19 +21,17 @@ from __future__ import annotations
 
 import json
 import math
-import statistics
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from backtest.friction import bps_to_frac, profit_factor, expectancy
+from backtest.friction import bps_to_frac, expectancy, profit_factor
 from backtest.walkforward import split_folds, tag_regime
 from ingestion.types import OHLCV
 
@@ -84,7 +82,7 @@ def _rows_to_ohlcv(rows: list, symbol: str, tf: str) -> list[OHLCV]:
     return [
         OHLCV(
             symbol=symbol, timeframe=tf,
-            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=timezone.utc),
+            open_time=datetime.fromtimestamp(int(r[0]) / 1000, tz=UTC),
             open=float(r[1]), high=float(r[2]), low=float(r[3]),
             close=float(r[4]), volume=float(r[5]),
         )
@@ -304,8 +302,8 @@ def run_sa_fold(
     equity = INITIAL_EQUITY
     eq_curve: list[float] = []
     trades: list[dict]    = []
-    open_trade: Optional[dict] = None
-    pending:    Optional[dict] = None
+    open_trade: dict | None = None
+    pending:    dict | None = None
     day_eq = INITIAL_EQUITY
     cur_day = None
     orders_placed = 0
@@ -314,10 +312,10 @@ def run_sa_fold(
     total_fees    = 0.0
     gross_profit  = 0.0
     gross_loss    = 0.0
-    last_fund_ts: Optional[datetime] = None
+    last_fund_ts: datetime | None = None
     fund_sorted = sorted(funding, key=lambda x: x[0])
-    first_oos_price: Optional[float] = None
-    last_price: Optional[float]      = None
+    first_oos_price: float | None = None
+    last_price: float | None      = None
 
     for idx in range(oos_start, len(fold_candles)):
         bar = fold_candles[idx]
@@ -475,8 +473,8 @@ def run_sb_fold(
     equity = INITIAL_EQUITY
     eq_curve: list[float] = []
     trades: list[dict]    = []
-    open_trade: Optional[dict] = None
-    pending:    Optional[dict] = None
+    open_trade: dict | None = None
+    pending:    dict | None = None
     day_eq = INITIAL_EQUITY
     cur_day = None
     orders_placed = 0
@@ -486,8 +484,8 @@ def run_sb_fold(
     total_fees    = 0.0
     gross_profit  = 0.0
     gross_loss    = 0.0
-    first_oos_price: Optional[float] = None
-    last_price: Optional[float]      = None
+    first_oos_price: float | None = None
+    last_price: float | None      = None
 
     for idx in range(oos_start, len(fold_candles)):
         bar = fold_candles[idx]
@@ -715,8 +713,8 @@ def run_sc_fold(
     equity = INITIAL_EQUITY
     eq_curve: list[float] = []
     trades: list[dict]    = []
-    open_trade: Optional[dict] = None
-    pending:    Optional[dict] = None
+    open_trade: dict | None = None
+    pending:    dict | None = None
     day_eq = INITIAL_EQUITY
     cur_day = None
     orders_placed = 0
@@ -726,9 +724,9 @@ def run_sc_fold(
     total_fees    = 0.0
     gross_profit  = 0.0
     gross_loss    = 0.0
-    last_fund_ts: Optional[datetime] = None
-    first_oos_price: Optional[float] = None
-    last_price: Optional[float]      = None
+    last_fund_ts: datetime | None = None
+    first_oos_price: float | None = None
+    last_price: float | None      = None
 
     for idx in range(oos_start, len(fold_candles)):
         bar = fold_candles[idx]
@@ -798,7 +796,6 @@ def run_sc_fold(
                 trades.append(rec)
                 open_trade = None
             else:
-                closed = False
                 if m1:
                     for b1 in m1:
                         if b1.open_time < open_trade["open_time"]:
@@ -813,7 +810,6 @@ def run_sc_fold(
                             )
                             trades.append(rec)
                             open_trade = None
-                            closed = True
                             break
                         if tp_hit:
                             rec, equity, total_fees, gross_profit, gross_loss, maker_fills, _ = _close_trade(
@@ -822,7 +818,6 @@ def run_sc_fold(
                             )
                             trades.append(rec)
                             open_trade = None
-                            closed = True
                             break
                 else:
                     sl_hit = (action == "LONG" and bar.low <= sl) or (action == "SHORT" and bar.high >= sl)
@@ -1068,7 +1063,7 @@ def write_report(
     total_1h: int, total_1m: int,
     n_folds: int, first_n: int,
 ) -> None:
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
     hdr = "| Strategy | Trades | Win% | Exp$/trade | PF | WorstFoldDD | Verdict |"
     sep = "|----------|--------|------|-----------|-----|-------------|---------|"
@@ -1121,7 +1116,6 @@ def write_report(
 
     # Verdict
     go_strats = [g for g in results if g["go_all"] and g["go_f6"]]
-    all_nogo  = not any(g["go_all"] for g in results)
 
     if go_strats:
         best = max(go_strats, key=lambda g: g["agg"]["profit_factor"])
@@ -1150,25 +1144,25 @@ def write_report(
             per_strat += f"**{g['label']}** — {'; '.join(failed) if failed else 'NO-GO'}.\n\n"
 
         chapter_close = (
-            f"### Chapter Conclusion\n\n"
-            f"This document is the final entry in the research chain for this project chapter.\n\n"
-            f"Five measurement sessions (Diagnosis → A → B → C1 → C1b → C1b.2) and this "
-            f"Option A test converge on the same finding: **HYPEUSDT does not exhibit a "
-            f"consistently exploitable edge on the tested timeframes and strategy classes "
-            f"under realistic friction assumptions.**\n\n"
-            f"- **Lagging-TA stack:** tested exhaustively across exit variants (C1, C1b). NO-GO.\n"
-            f"- **LLM reasoning layer:** arm-tested (C1b.2), found to destroy value. NO-GO.\n"
-            f"- **Funding carry:** structurally positive (+4.52%/yr) but cost-dominated at $500 "
-            f"account size (docs/FUNDING_FEASIBILITY.md). NO-GO.\n"
-            f"- **Maker-fill strategies (this document):** Donchian, Bollinger, Funding-extreme "
-            f"fade — all NO-GO under honest maker-fill economics.\n\n"
-            f"**Next step:** [docs/RUNBOOK_PAUSE_RESUME.md](RUNBOOK_PAUSE_RESUME.md). "
-            f"Development does not resume until a candidate signal meets the reopening conditions "
-            f"in [PROJECT_STATUS.md §4](../PROJECT_STATUS.md): "
-            f"PF >= 1.3 AND expectancy > 0 AND worst-fold DD <= 25%, "
-            f"evaluated pre-registered and run once.\n\n"
-            f"No parameter revisions. No additional variants. No re-runs on this dataset. "
-            f"Pre-registration is closed.\n"
+            "### Chapter Conclusion\n\n"
+            "This document is the final entry in the research chain for this project chapter.\n\n"
+            "Five measurement sessions (Diagnosis → A → B → C1 → C1b → C1b.2) and this "
+            "Option A test converge on the same finding: **HYPEUSDT does not exhibit a "
+            "consistently exploitable edge on the tested timeframes and strategy classes "
+            "under realistic friction assumptions.**\n\n"
+            "- **Lagging-TA stack:** tested exhaustively across exit variants (C1, C1b). NO-GO.\n"
+            "- **LLM reasoning layer:** arm-tested (C1b.2), found to destroy value. NO-GO.\n"
+            "- **Funding carry:** structurally positive (+4.52%/yr) but cost-dominated at $500 "
+            "account size (docs/FUNDING_FEASIBILITY.md). NO-GO.\n"
+            "- **Maker-fill strategies (this document):** Donchian, Bollinger, Funding-extreme "
+            "fade — all NO-GO under honest maker-fill economics.\n\n"
+            "**Next step:** [docs/RUNBOOK_PAUSE_RESUME.md](RUNBOOK_PAUSE_RESUME.md). "
+            "Development does not resume until a candidate signal meets the reopening conditions "
+            "in [PROJECT_STATUS.md §4](../PROJECT_STATUS.md): "
+            "PF >= 1.3 AND expectancy > 0 AND worst-fold DD <= 25%, "
+            "evaluated pre-registered and run once.\n\n"
+            "No parameter revisions. No additional variants. No re-runs on this dataset. "
+            "Pre-registration is closed.\n"
         )
 
         verdict_block = (

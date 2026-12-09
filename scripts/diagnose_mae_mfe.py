@@ -15,7 +15,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import asyncpg
 import httpx
@@ -147,7 +147,7 @@ async def fetch_1m_candles(
     if from_redis is not None:
         print(f"    [cache] Redis covered the window ({len(from_redis)} candles)", file=sys.stderr)
         return from_redis
-    print(f"    [REST] Fetching from Binance...", file=sys.stderr)
+    print("    [REST] Fetching from Binance...", file=sys.stderr)
     return await fetch_1m_from_binance(client, symbol, start_ms, end_ms)
 
 
@@ -216,13 +216,12 @@ def interpret(mae_r: float | None, mfe_r: float | None) -> str:
 # Main
 # ---------------------------------------------------------------------------
 async def main() -> None:
-    print(f"Connecting to DB...", file=sys.stderr)
+    print("Connecting to DB...", file=sys.stderr)
     conn = await asyncpg.connect(DB_URL)
     trades = await fetch_closed_trades(conn)
     await conn.close()
     print(f"Found {len(trades)} closed trades.\n", file=sys.stderr)
 
-    col_w = 120
     header = (
         f"{'ID':>4}  {'Dir':>5}  {'Entry':>7}  {'SL':>7}  {'TP':>7}  "
         f"{'R':>5}  {'PnL%':>7}  {'Hold_h':>6}  "
@@ -244,9 +243,9 @@ async def main() -> None:
             entry_time = t["entry_time"]
             exit_time  = t["exit_time"]
             if entry_time.tzinfo is None:
-                entry_time = entry_time.replace(tzinfo=timezone.utc)
+                entry_time = entry_time.replace(tzinfo=UTC)
             if exit_time.tzinfo is None:
-                exit_time = exit_time.replace(tzinfo=timezone.utc)
+                exit_time = exit_time.replace(tzinfo=UTC)
 
             start_ms = int(entry_time.timestamp() * 1000)
             end_ms   = int(exit_time.timestamp() * 1000)
