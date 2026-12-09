@@ -3,7 +3,7 @@
 > **Autonomous crypto trading agent** berbasis Python dengan **LangGraph** sebagai orkestrator stateful dan **SignalSource** deterministik sebagai satu-satunya sumber sinyal.
 > Menargetkan **Binance USDⓈ-M Futures** dan dirancang untuk akun mikro dengan modal rendah.
 >
-> **Status pasca-cleanup (TASK_REPO_CLEANUP.md, 2026-07):** seluruh lapisan sinyal yang tidak tervalidasi (LLM reasoning, sentiment, advisory engines, TA vote stack) telah DIHAPUS berdasarkan bukti pengujian. Agent sekarang berjalan dengan `NullSignalSource` — loop hidup, keputusan tercatat, **tidak pernah trade** — sampai detector stack deterministik yang tervalidasi di-plug-in. Lihat `PROJECT_STATUS.md` untuk changelog dan bukti per komponen.
+> **Status pasca-cleanup ([design/2026-07-repo-cleanup.md](design/2026-07-repo-cleanup.md), 2026-07):** seluruh lapisan sinyal yang tidak tervalidasi (LLM reasoning, sentiment, advisory engines, TA vote stack) telah DIHAPUS berdasarkan bukti pengujian. Agent sekarang berjalan dengan `NullSignalSource` — loop hidup, keputusan tercatat, **tidak pernah trade** — sampai detector stack deterministik yang tervalidasi di-plug-in. Lihat [PROJECT_STATUS.md](PROJECT_STATUS.md) untuk changelog dan bukti per komponen.
 
 ---
 
@@ -165,9 +165,6 @@ crypto-agents/
 |   +-- diagnose_mae_mfe.py        # Diagnostik MAE/MFE per trade, read-only (D2)
 |   +-- funding_feasibility.py     # Studi kelayakan strategi funding HYPEUSDT (hasil: NO-GO)
 |   +-- session_*.py               # Skrip studi beku (SESSION B/C1/C1b/C1b.2/Option A) — bukti evaluasi
-|   +-- xander_parse_signals.py    # Xander Phase 0a: parser sinyal Telegram -> dataset kanonik
-|   +-- xander_mine_recaps.py      # Xander Phase 0b B1+B2: recap-claims + outcome-update miner
-|   +-- xander_reconstruct_outcomes.py  # Xander Phase 0b B3+B4: rekonstruksi OHLCV + laporan (NO-GO)
 |
 +-- store/                   # State & persistence
 |   +-- postgres.py          # asyncpg pool, schema CREATE + migratable ALTER TABLE + catatan kolom legacy
@@ -175,27 +172,29 @@ crypto-agents/
 |
 +-- tests/                   # Unit tests (pytest + pytest-asyncio)
 |   +-- agents/  api/  backtest/  engines/  execution/  ingestion/
-|   +-- monitoring/  risk/  scripts/
+|   +-- monitoring/  risk/
 |   +-- test_paper_broker.py
 |
-+-- docs/                    # Runbook, hasil diagnosis, laporan sesi, dataset Xander
-|   +-- RUNBOOK_PAUSE_RESUME.md    # Prosedur pause/resume Azure VM
-|   +-- DIAGNOSIS_RESULTS.md       # Hasil diagnosis kerugian live run
-|   +-- FUNDING_FEASIBILITY.md     # Studi funding HYPEUSDT (NO-GO)
-|   +-- SESSION_*.md               # Laporan sesi simulasi/backtest (A, B, C1, C1b, C1b.2, Option A)
-|   +-- xander/                    # Phase 0 dataset + XANDER_PHASE0_REPORT.md (NO-GO)
++-- docs/
+|   +-- DOCUMENTATION.md           # Dokumentasi ini
+|   +-- PROJECT_STATUS.md          # Status proyek + changelog cleanup
+|   +-- design/                    # Spec desain, rencana implementasi, spec cleanup (2026-07)
+|   +-- research/                  # DIAGNOSIS_RESULTS, FUNDING_FEASIBILITY, SESSION_*.md (laporan backtest/simulasi)
+|   +-- runbooks/                  # RUNBOOK_PAUSE_RESUME.md (prosedur pause/resume Azure VM)
++-- deploy/
+|   +-- prometheus.yml           # Konfigurasi scrape Prometheus
 +-- config.py                # Pydantic BaseSettings (.env)
 +-- main.py                  # Entry point: asyncio.gather 4 service
 +-- Dockerfile               # Python 3.12-slim
 +-- docker-compose.yml       # agent, redis, postgres, prometheus, grafana
 +-- docker-compose.override.yml  # Dev override: hot-reload, live-agent
 +-- docker-compose.prod.yml  # Prod: .env.prod
-+-- requirements.txt         # Dependencies pinned
++-- requirements.txt         # Dependencies runtime (pinned)
++-- requirements-dev.txt     # Dependencies dev: pytest, ruff
++-- pyproject.toml           # Konfigurasi ruff + pytest
 +-- .env.example             # Template env
-+-- CLAUDE.md                # Petunjuk untuk Claude Code
-+-- DOCUMENTATION.md         # Dokumentasi ini
-+-- PROJECT_STATUS.md        # Status proyek + changelog cleanup
-+-- TASK_REPO_CLEANUP.md     # Spec cleanup signal-stack (terlaksana 2026-07)
++-- README.md
++-- LICENSE
 ```
 
 ## 4. Setup & Instalasi
@@ -219,7 +218,7 @@ source .venv/bin/activate  # Linux/Mac
 .venv\Scripts\activate     # Windows
 
 # 3. Install dependencies
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # 4. Salin .env.example ke .env dan isi konfigurasi
 cp .env.example .env
@@ -578,7 +577,7 @@ Pre-load OHLCV historis saat startup (>= 250 candle), stale-refetch jika down.
 | `scripts/close_positions.py` | Market-close semua posisi + hapus record Redis |
 | `scripts/preflight_resume.py` | Read-only sanity check sebelum resume agent pasca pause VM |
 
-### Diagnosis & Riset (read-only, beku; hasil di `docs/` dan `scripts/*.json`)
+### Diagnosis & Riset (read-only, beku; hasil di `docs/research/` dan `scripts/*.json`)
 
 | Script | Fungsi |
 |---|---|
@@ -590,9 +589,6 @@ Pre-load OHLCV historis saat startup (>= 250 candle), stale-refetch jika down.
 | `scripts/session_c1b_simulate.py` | SESSION C1b: re-simulasi pre-registered 180d / 12-fold OOS |
 | `scripts/session_c1b2_arm_comparison.py` | SESSION C1b.2: perbandingan arm ta_plus_llm vs ta_only |
 | `scripts/session_option_a_simulate.py` | SESSION Option A: simulasi strategi maker-fill pre-registered (NO-GO) |
-| `scripts/xander_parse_signals.py` | Xander Phase 0a: parser sinyal -> `docs/xander/signals_canonical.csv` |
-| `scripts/xander_mine_recaps.py` | Xander Phase 0b: recap-claims + outcome-update miner |
-| `scripts/xander_reconstruct_outcomes.py` | Xander Phase 0b: rekonstruksi outcome OHLCV + laporan GO/NO-GO (hasil: NO-GO) |
 
 > Skrip `session_*` beku sebagai bukti evaluasi; beberapa masih meng-import modul yang sudah dihapus (mis. `ta_engine`) dan tidak bisa dijalankan ulang tanpa checkout commit lama — memang tidak dimaksudkan untuk dijalankan ulang.
 
@@ -646,7 +642,6 @@ pytest tests/risk tests/execution   # subset
 | `tests/execution/test_orderbook.py` | Depth guard, cap_notional_to_depth |
 | `tests/execution/test_burst_fill_guard.py` | Redis NX execution lock + cleanup placeholder posisi |
 | `tests/test_paper_broker.py` | Paper fill, settle, funding |
-| `tests/scripts/test_xander_*.py` | Parser/miner/rekonstruksi studi Xander Phase 0 |
 
 ---
 
@@ -678,7 +673,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 2. **Deterministik & bebas side-effect** — tidak ada HTTP call, tidak ada state tersembunyi.
 3. Pakai helper `engines/indicators.py` untuk EMA/ATR/swing levels.
 4. Registrasi: `agents.nodes.set_signal_source(MySource())` di `main.py`.
-5. **Validasi dulu**: backtest walk-forward OOS + paper trading melewati gate yang sama sebelum live. Pre-registration ala `TASK_REPO_CLEANUP.md`/`Task_xander_phase0.md` — tulis spec, jalankan sekali, terima hasil.
+5. **Validasi dulu**: backtest walk-forward OOS + paper trading melewati gate yang sama sebelum live. Pre-registration ala [design/2026-07-repo-cleanup.md](design/2026-07-repo-cleanup.md) — tulis spec, jalankan sekali, terima hasil.
 
 ### Aturan Keamanan
 

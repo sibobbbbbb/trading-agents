@@ -19,7 +19,7 @@ Options:
     --days      90  (default)
     --folds     6   (default)
     --slip-bps  15  (default, matches settings.backtest_slippage_bps)
-    --out       docs/SESSION_B_BACKTEST.md (default)
+    --out       docs/research/SESSION_B_BACKTEST.md (default)
     --no-1m     skip 1m fetch; use 1h H/L approximation for MAE/MFE
     --cache     path to JSON cache (avoids re-fetching on re-run)
 """
@@ -641,7 +641,7 @@ async def main() -> None:
     p.add_argument("--days", type=int, default=90)
     p.add_argument("--folds", type=int, default=6)
     p.add_argument("--slip-bps", type=float, default=15.0, dest="slip_bps")
-    p.add_argument("--out", default="docs/SESSION_B_BACKTEST.md")
+    p.add_argument("--out", default="docs/research/SESSION_B_BACKTEST.md")
     p.add_argument("--no-1m", action="store_true", dest="no_1m",
                    help="Skip 1m fetch; use 1h H/L for MAE/MFE (faster)")
     p.add_argument("--cache", default="scripts/session_b_cache.json")

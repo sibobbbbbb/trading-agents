@@ -1310,7 +1310,7 @@ async def main() -> None:
                    help="Folds 0..N-1 reported as unseen window")
     p.add_argument("--slip-bps", type=float, default=15.0, dest="slip_bps")
     p.add_argument("--cache",    default="scripts/session_c1b_cache.json")
-    p.add_argument("--out",      default="docs/SESSION_C1B_RESULTS.md")
+    p.add_argument("--out",      default="docs/research/SESSION_C1B_RESULTS.md")
     args = p.parse_args()
 
     cache_path = _ROOT / args.cache

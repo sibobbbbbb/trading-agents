@@ -55,7 +55,7 @@ MIN_NOTIONAL = 5.0
 
 CACHE_PATH  = Path(__file__).parent / "session_c1b_cache.json"
 C1B_PATH    = Path(__file__).parent / "session_c1b_results.json"
-REPORT_PATH = Path(__file__).parent.parent / "docs" / "SESSION_C1B2_ARM_COMPARISON.md"
+REPORT_PATH = Path(__file__).parent.parent / "docs" / "research" / "SESSION_C1B2_ARM_COMPARISON.md"
 RAW_PATH    = Path(__file__).parent / "session_c1b2_results.json"
 
 FOLDS = [

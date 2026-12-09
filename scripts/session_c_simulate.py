@@ -19,7 +19,7 @@ Adds three simulation flags on top of the baseline engine:
 Run from project root:
     python -m scripts.session_c_simulate --grid           # recommended: all key combos
     python -m scripts.session_c_simulate --exit-mode partial_1r_be --regime-gate skip_down
-    python -m scripts.session_c_simulate --grid --out docs/SESSION_C1_SIMULATION.md
+    python -m scripts.session_c_simulate --grid --out docs/research/SESSION_C1_SIMULATION.md
 """
 from __future__ import annotations
 
@@ -911,7 +911,7 @@ async def main() -> None:
     p.add_argument("--symbol",      default="HYPEUSDT")
     p.add_argument("--folds",       type=int,   default=6)
     p.add_argument("--slip-bps",    type=float, default=15.0, dest="slip_bps")
-    p.add_argument("--out",         default="docs/SESSION_C1_SIMULATION.md")
+    p.add_argument("--out",         default="docs/research/SESSION_C1_SIMULATION.md")
     p.add_argument("--cache",       default="scripts/session_b_cache.json")
     p.add_argument("--grid",        action="store_true",
                    help="Run all 6 key combinations (default when no flags differ from baseline)")

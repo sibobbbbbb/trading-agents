@@ -176,7 +176,7 @@ Five measurement sessions (Diagnosis → A → B → C1 → C1b → C1b.2) and t
 - **Funding carry:** structurally positive (+4.52%/yr) but cost-dominated at $500 account size (docs/FUNDING_FEASIBILITY.md). NO-GO.
 - **Maker-fill strategies (this document):** Donchian, Bollinger, Funding-extreme fade — all NO-GO under honest maker-fill economics.
 
-**Next step:** [docs/RUNBOOK_PAUSE_RESUME.md](RUNBOOK_PAUSE_RESUME.md). Development does not resume until a candidate signal meets the reopening conditions in [PROJECT_STATUS.md §4](../PROJECT_STATUS.md): PF >= 1.3 AND expectancy > 0 AND worst-fold DD <= 25%, evaluated pre-registered and run once.
+**Next step:** [docs/runbooks/RUNBOOK_PAUSE_RESUME.md](../runbooks/RUNBOOK_PAUSE_RESUME.md). Development does not resume until a candidate signal meets the reopening conditions in [PROJECT_STATUS.md §4](../PROJECT_STATUS.md): PF >= 1.3 AND expectancy > 0 AND worst-fold DD <= 25%, evaluated pre-registered and run once.
 
 No parameter revisions. No additional variants. No re-runs on this dataset. Pre-registration is closed.
 

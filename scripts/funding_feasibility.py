@@ -1,7 +1,7 @@
 """
 Funding-based strategy feasibility study — HYPEUSDT.
 Fetches Binance 8h funding and Hyperliquid 1h funding via public APIs.
-Produces docs/FUNDING_FEASIBILITY.md with statistical answers to four
+Produces docs/research/FUNDING_FEASIBILITY.md with statistical answers to four
 pre-registered questions. Read-only analysis; no DB, no API keys.
 
 Run: python -m scripts.funding_feasibility
@@ -35,7 +35,7 @@ RT_4FILL_BPS = FILL_COST_BPS * 4            # 4 fills: 2 open + 2 close = 100 bp
 # How far back to request (ms epoch)
 START_MS = int(datetime(2024, 12, 1, tzinfo=UTC).timestamp() * 1000)
 
-OUT_PATH = Path("docs/FUNDING_FEASIBILITY.md")
+OUT_PATH = Path("docs/research/FUNDING_FEASIBILITY.md")
 CACHE_PATH = Path("scripts/funding_feasibility_cache.json")
 
 # ---------------------------------------------------------------------------
