@@ -1,0 +1,24 @@
+[project]
+name = "crypto-trading-agent"
+version = "0.1.0"
+description = "Autonomous crypto trading agent with a LangGraph decision engine and a deterministic risk gate"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501", "E741", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["E402"]
+"tests/*" = ["E402"]
+"main.py" = ["E402"]  # logging is configured before app imports
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
